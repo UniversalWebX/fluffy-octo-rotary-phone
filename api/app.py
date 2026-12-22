@@ -1,6 +1,6 @@
 """Whiskeyjack API: plan codes (saved in Postgres, optionally mirrored to a GitHub repo) and
 crews (memory only: selfies and locations are never written to disk)."""
-import base64, collections, hashlib, hmac, json, os, re, secrets, threading, time, urllib.error, urllib.request
+import base64, collections, datetime, hashlib, hmac, json, os, re, secrets, threading, time, urllib.error, urllib.request
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
@@ -100,7 +100,25 @@ def cors(r):
     r.headers["Cache-Control"] = "no-store"; return r
 
 @app.get("/health")
-def health(): return jsonify(ok=True, store=type(main).__name__, mirror=bool(mirror))
+def health(): return jsonify(ok=True, store=type(main).__name__, mirror=bool(mirror), pinger=ping)
+
+# ---------- keep awake ----------
+# Render's free servers sleep after 15 idle minutes, so visit our own public address every 10.
+# Ski season daytime only: free sites share 750 hours a month, and running out suspends them all.
+BC = datetime.timezone(datetime.timedelta(hours=-7))      # British Columbia is UTC-7 all year
+ping = {"awake_hours": "6:30 am to 10 pm, November to May", "count": 0, "last": None, "ok": None}
+def ski_hours(now):
+    return now.month in (11, 12, 1, 2, 3, 4, 5) and 390 <= now.hour * 60 + now.minute < 1320
+def keep_awake(url):
+    while True:
+        time.sleep(600)
+        now = datetime.datetime.now(BC)
+        if not ski_hours(now): continue
+        try:
+            with urllib.request.urlopen(url + "/health", timeout=30) as q: ok = q.status == 200
+        except Exception: ok = False
+        ping.update(count=ping["count"] + 1, last=now.isoformat(timespec="seconds"), ok=ok)
+if os.environ.get("RENDER_EXTERNAL_URL"): threading.Thread(target=keep_awake, args=(os.environ["RENDER_EXTERNAL_URL"],), daemon=True).start()
 
 @app.post("/plans")
 def new_plan():
