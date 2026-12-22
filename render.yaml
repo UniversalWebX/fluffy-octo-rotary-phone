@@ -1,0 +1,25 @@
+databases:
+  - name: whiskeyjack-db
+    plan: free
+    region: oregon
+    ipAllowList: []
+services:
+  - type: web
+    name: whiskeyjack-api
+    runtime: python
+    plan: free
+    region: oregon
+    branch: whiskeyjack
+    rootDir: api
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 1 --threads 16 --bind 0.0.0.0:$PORT
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: whiskeyjack-db, property: connectionString }
+      - key: SECRET
+        generateValue: true
+      - key: ORIGINS
+        value: https://whiskeyjack.onrender.com
+      - key: PYTHON_VERSION
+        value: 3.12.8

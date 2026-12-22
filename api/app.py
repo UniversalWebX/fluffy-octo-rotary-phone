@@ -1,0 +1,163 @@
+"""Whiskeyjack API: plan codes (saved in Postgres, optionally mirrored to a GitHub repo) and
+crews (memory only: selfies and locations are never written to disk)."""
+import base64, collections, hashlib, hmac, json, os, re, secrets, threading, time, urllib.error, urllib.request
+from flask import Flask, jsonify, request
+
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
+ORIGINS = set(os.environ.get("ORIGINS", "https://whiskeyjack.onrender.com").split(","))
+SECRET = os.environ.get("SECRET", "dev").encode()
+ABC = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+PLAN, CREW = re.compile(f"^[{ABC}]{{6}}$"), re.compile(f"^[{ABC}]{{8}}$")
+DATA = re.compile(r"^\d+\.[0-9a-z]+\.[0-9a-z-]+\.[\w-]+$")
+h = lambda s: hashlib.sha256(s.encode()).hexdigest()
+
+# ---------- plan storage ----------
+class Memory:
+    def __init__(s): s.d = {}
+    def get(s, c): return s.d.get(c)
+    def put(s, c, k, v): s.d[c] = (k, v)
+
+class Postgres:
+    def __init__(s, url):
+        from psycopg_pool import ConnectionPool
+        s.p = ConnectionPool(url, min_size=1, max_size=4, open=True, check=ConnectionPool.check_connection)
+        with s.p.connection() as c:
+            c.execute("create table if not exists plans(code text primary key, key text not null, data text not null, updated timestamptz default now())")
+    def get(s, code):
+        with s.p.connection() as c: return c.execute("select key,data from plans where code=%s", (code,)).fetchone()
+    def put(s, code, k, v):
+        with s.p.connection() as c:
+            c.execute("insert into plans(code,key,data) values(%s,%s,%s) on conflict(code) do update set data=excluded.data,updated=now()", (code, k, v))
+
+class GitHub:
+    """Set GITHUB_TOKEN and DATA_REPO (owner/name) to keep plans in a repo for good."""
+    def __init__(s, token, repo): s.t, s.r, s.lock = token, repo, threading.Lock()
+    def call(s, code, body=None):
+        q = urllib.request.Request(f"https://api.github.com/repos/{s.r}/contents/plans/{code}.json", method="PUT" if body else "GET",
+            data=json.dumps(body).encode() if body else None, headers={"Authorization": "Bearer " + s.t, "Accept": "application/vnd.github+json", "User-Agent": "whiskeyjack"})
+        try: return json.load(urllib.request.urlopen(q, timeout=10))
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and not body: return None
+            raise
+    def get(s, code):
+        r = s.call(code)
+        if not r: return None
+        d = json.loads(base64.b64decode(r["content"])); return d["key"], d["data"]
+    def put(s, code, k, v):
+        with s.lock:
+            old = s.call(code); b = {"message": "Save plan " + code, "content": base64.b64encode(json.dumps({"key": k, "data": v}).encode()).decode()}
+            if old: b["sha"] = old["sha"]
+            s.call(code, b)
+
+main = Postgres(os.environ["DATABASE_URL"]) if os.environ.get("DATABASE_URL") else Memory()
+mirror = GitHub(os.environ["GITHUB_TOKEN"], os.environ["DATA_REPO"]) if os.environ.get("GITHUB_TOKEN") and os.environ.get("DATA_REPO") else None
+
+def quiet(f, *a):
+    try: return f(*a)
+    except Exception as e: app.logger.warning("mirror: %s", type(e).__name__)
+def load(code):
+    r = main.get(code)
+    if not r and mirror:
+        r = quiet(mirror.get, code)
+        if r: main.put(code, *r)
+    return r
+def store(code, k, v):
+    main.put(code, k, v)
+    if mirror: threading.Thread(target=quiet, args=(mirror.put, code, k, v), daemon=True).start()
+
+# ---------- basics ----------
+hits = collections.defaultdict(collections.deque)
+def limit(kind, n, per):
+    ip = (request.headers.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()
+    q, now = hits[(kind, ip)], time.time()
+    while q and q[0] < now - per: q.popleft()
+    if len(q) >= n: return False
+    q.append(now)
+    if len(hits) > 5000: hits.clear()
+    return True
+def err(msg, code): return jsonify(error=msg), code
+def body():
+    b = request.get_json(silent=True); return b if isinstance(b, dict) else {}
+
+@app.after_request
+def cors(r):
+    o = request.headers.get("Origin")
+    if o in ORIGINS:
+        r.headers["Access-Control-Allow-Origin"] = o; r.headers["Vary"] = "Origin"
+        r.headers["Access-Control-Allow-Headers"] = "Content-Type"; r.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,OPTIONS"; r.headers["Access-Control-Max-Age"] = "86400"
+    r.headers["Cache-Control"] = "no-store"; return r
+
+@app.get("/health")
+def health(): return jsonify(ok=True, store=type(main).__name__, mirror=bool(mirror))
+
+@app.post("/plans")
+def new_plan():
+    if not limit("new", 40, 3600): return err("Too many new plans. Try again in a while.", 429)
+    d = body().get("data")
+    if not isinstance(d, str) or len(d) > 9000 or not DATA.match(d): return err("That plan can't be saved.", 400)
+    for _ in range(9):
+        code = "".join(secrets.choice(ABC) for _ in range(6))
+        if not load(code): break
+    key = secrets.token_urlsafe(18); store(code, h(key), d); return jsonify(code=code, key=key)
+
+@app.route("/plans/<code>", methods=["GET", "PUT"])
+def plan(code):
+    if not PLAN.match(code): return err("That code doesn't look right.", 404)
+    if not limit("plan", 150, 60): return err("Slow down a moment, then try again.", 429)
+    r = load(code)
+    if request.method == "GET": return jsonify(data=r[1]) if r else err("No plan has that code.", 404)
+    b = body(); d, k = b.get("data"), b.get("key")
+    if not isinstance(d, str) or len(d) > 9000 or not DATA.match(d) or not isinstance(k, str) or len(k) < 20: return err("That plan can't be saved.", 400)
+    if r and not hmac.compare_digest(r[0], h(k)): return err("Only the person who made this plan can change it.", 403)
+    store(code, h(k), d); return jsonify(ok=True)
+
+# ---------- crews: live, private, forgotten ----------
+crews, lock = {}, threading.Lock()
+GONE, STALE = 12 * 3600, 30 * 60      # drop people after 12 h, positions after 30 min
+def sign(p):
+    n = int.from_bytes(hmac.new(SECRET, p.encode(), "sha256").digest()[:4], "big"); return "".join(ABC[n // len(ABC) ** i % len(ABC)] for i in range(3))
+def crew_ok(c): return bool(CREW.match(c)) and hmac.compare_digest(sign(c[:5]), c[5:])
+def sweep():
+    now = time.time()
+    for c in list(crews):
+        m = crews[c]["m"]
+        for i in list(m):
+            if now - m[i]["seen"] > GONE: del m[i]
+        if not m and now - crews[c]["made"] > 3600: del crews[c]
+
+@app.post("/crews")
+def new_crew():
+    if not limit("new", 40, 3600): return err("Too many new crews. Try again in a while.", 429)
+    p = "".join(secrets.choice(ABC) for _ in range(5)); return jsonify(code=p + sign(p))
+
+def photo_ok(p):
+    if not isinstance(p, str) or len(p) > 40000 or not p.startswith("data:image/jpeg;base64,"): return False
+    try: return base64.b64decode(p[23:], validate=True)[:3] == b"\xff\xd8\xff"
+    except Exception: return False
+
+@app.post("/crews/<code>/<act>")
+def crew(code, act):
+    if not limit("crew", 90, 60): return err("Slow down a moment, then try again.", 429)
+    if not crew_ok(code): return err("No crew has that code.", 404)
+    b = body(); i, t = b.get("id"), b.get("token")
+    if not all(isinstance(x, str) and 10 <= len(x) <= 64 for x in (i, t)): return err("Join the crew first.", 400)
+    now = time.time()
+    with lock:
+        sweep(); c = crews.setdefault(code, {"m": {}, "plan": "", "made": now}); m = c["m"]; me = m.get(i)
+        if me and not hmac.compare_digest(me["token"], h(t)): return err("Join the crew first.", 403)
+        if act == "leave": m.pop(i, None); return jsonify(ok=True)
+        if act == "photo":
+            f = m.get(b.get("who")) if me else None; return jsonify(photo=f["photo"]) if f and f["photo"] else err("No photo.", 404)
+        if act != "beat": return err("Not found.", 404)
+        if not me:
+            if len(m) >= 25: return err("This crew is full (25 people).", 409)
+            me = m[i] = {"token": h(t), "photo": "", "pv": 0, "pos": None, "pt": 0}
+        me["seen"] = now; me["name"] = str(b.get("name") or "Skier")[:20]; me["doing"] = str(b.get("doing") or "")[:60]
+        if photo_ok(b.get("photo")): me["photo"] = b["photo"]; me["pv"] = int(now * 1000)
+        p = b.get("pos")
+        if p is None: me["pos"] = None
+        elif isinstance(p, list) and len(p) == 2 and all(isinstance(v, (int, float)) and 0 <= v <= 6000 for v in p): me["pos"], me["pt"] = [round(v) for v in p], now
+        if isinstance(b.get("plan"), str) and PLAN.match(b["plan"]): c["plan"] = b["plan"]
+        return jsonify(plan=c["plan"], need=not me["photo"], people=[{"id": k, "name": v["name"], "doing": v["doing"], "pv": v["pv"], "ago": round(now - v["seen"]),
+            "pos": v["pos"] if now - v["pt"] < STALE else None, "me": k == i} for k, v in m.items()])
