@@ -130,3 +130,7 @@ dialog>.btn{display:block;margin:0 auto}.cam+.mut{text-align:center}
 .lv{display:flex;align-items:center;gap:11px;padding:9px 4px;border-bottom:1px solid var(--line)}.lv .n{flex:1;min-width:0;font-weight:650}.lv small{display:block;color:var(--mid);font-weight:500;font-size:13.5px}.lv .bdg{margin:0;white-space:nowrap}
 .livebtn{margin-top:14px;background:#e6eff5}.dot{width:12px;height:12px;border-radius:50%;background:var(--c);flex:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--c) 25%,transparent)}
 .board{display:none}.scroll a{color:var(--b)}
+
+#install{display:flex;align-items:center;gap:11px;background:#24313b;color:#fff;border-radius:16px;padding:11px 8px 11px 12px;margin-bottom:14px}#install img{width:46px;height:46px;border-radius:12px;flex:none}#install .n{flex:1;min-width:0;line-height:1.25}#install b{font-size:17px}#install small{display:block;font-size:13.5px;color:#c4d0d8}#install .btn{flex:none;padding:10px 14px}
+#install .x{border:0;background:none;color:#c4d0d8;font-size:24px;line-height:1;width:36px;height:44px;flex:none}
+.how{padding-left:24px;margin:0 0 14px}.how li{padding:7px 0 7px 4px;font-size:17px}.how li::marker{font-weight:800;color:var(--go)}.how .sym{vertical-align:-4px}

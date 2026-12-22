@@ -349,6 +349,23 @@ function viewLive() {
   shell(h('button', { onclick: viewHome }, 'Home'), [h('div', { class: 'board' }), h('h1', {}, 'On the mountain now'), !L ? h('p', {}, 'Live info isn’t loading at the moment. It’ll show up here as soon as it’s back.') : [h('p', { class: 'mut' }, `Updated ${Math.max(0, Math.round((Date.now() - L.at) / 6e4)) || 'less than 1'} min ago from the `, h('a', { href: 'https://www.whistlerblackcomb.com/the-mountain/mountain-conditions/terrain-and-lift-status.aspx', target: '_blank', rel: 'noopener' }, 'resort’s status page'), '. Wait times show once a lift is running.'), h('h2', {}, 'Whistler'), list('W'), h('h2', {}, 'Blackcomb'), list('B'), h('h2', {}, `Runs: ${open.length} of ${L.all.length} open, ${open.filter(x => x[2]).length} groomed`), inp, h('div', { style: 'height:8px' }), box]]);
   if (keep) panel.querySelector('.scroll').scrollTop = y; else home();
 }
+/* ---------- install to the home screen ---------- */
+let askInstall = null; const UA = navigator.userAgent, isIOS = /iPhone|iPad|iPod/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1), isAndroid = /Android/.test(UA);
+const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); askInstall = e; paintInstall(); });
+addEventListener('appinstalled', () => { askInstall = null; store.set('noinstall', Date.now() + 3e10); paintInstall(); toast('Whiskeyjack is on your home screen!'); });
+const paintInstall = () => { const x = $('#install'); if (x) x.replaceWith(installCard()); };
+function installCard() {
+  const box = h('div', { id: 'install' }); if (installed() || Date.now() < store.get('noinstall', 0) || !(askInstall || isIOS || isAndroid)) { box.hidden = true; return box; }
+  box.append(h('img', { src: 'icon-192.png', alt: '' }), h('div', { class: 'n' }, h('b', {}, 'Get the app'), h('small', {}, 'Full screen, and it works without signal')), h('button', { class: 'btn pri', onclick: doInstall }, 'Install'), h('button', { class: 'x', 'aria-label': 'Not now', onclick: () => { store.set('noinstall', Date.now() + 7 * 864e5); paintInstall(); } }, '×'));
+  return box;
+}
+async function doInstall() {
+  if (askInstall) { const a = askInstall; askInstall = null; a.prompt(); const c = await a.userChoice.catch(() => ({})); if (c.outcome !== 'accepted') store.set('noinstall', Date.now() + 7 * 864e5); return paintInstall(); }
+  const share = svg('<path d="M10 13V2M6 5.500L10 1.500l4 4M6 8.500H4v9.500h12V8.500h-2" fill="none" stroke="#1f66c1" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/>', 'sym');
+  const step = (...k) => h('li', {}, h('span', {}, ...k)), steps = isIOS ? [step('Tap the Share button ', share, ' in your browser. It may be inside the ', h('b', {}, '…'), ' menu.'), step('Scroll down and tap ', h('b', {}, 'Add to Home Screen'), '.'), step('Tap ', h('b', {}, 'Add'), '.')] : [step('Open your browser’s menu, usually ', h('b', {}, '⋮'), '.'), step('Tap ', h('b', {}, 'Install app'), ' or ', h('b', {}, 'Add to Home screen'), '.')];
+  dlg.replaceChildren(h('h1', {}, 'Add it to your home screen'), h('ol', { class: 'how' }, steps), isIOS && store.get('plans', []).length ? h('p', { class: 'mut' }, 'The app starts fresh on iPhone. Get a code for any plan you want to keep, then type it in there.') : '', h('div', { class: 'acts' }, h('button', { class: 'btn pri', onclick: () => dlg.close() }, 'Got it'))); dlg.showModal();
+}
 function viewHome() {
   Object.assign(S, { view: 'home', plan: null, opts: [], shared: false, edit: null, hist: [], sim: null }); if (location.hash) history.replaceState(null, '', location.pathname);
   if (!flakes.length) snow(45);
@@ -356,6 +373,7 @@ function viewHome() {
   const inp = h('input', { placeholder: 'Enter a code', 'aria-label': 'Plan or crew code', maxlength: 10, autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false' });
   shell(null, [
     h('div', { class: 'hello' }, bird(), h('div', { class: 'say' }, h('h1', {}, mine.length ? 'Welcome back! Where to today?' : "Hey! Let's plan a great ski day."))),
+    installCard(),
     h('form', { class: 'code', onsubmit: e => { e.preventDefault(); openCode(inp.value); } }, inp, h('button', { class: 'btn pri' }, 'Open')),
     mine.length ? [h('h2', {}, 'Your plans'), more5(mine.map(p => h('li', { class: 'mine' }, h('button', { class: 'opt', onclick: () => open(p) }, h('span', { class: 'n' }, p.title || 'Untitled day', h('small', {}, line(p))), p.code ? h('span', { class: 'tag' }, nice(p.code)) : null), h('button', { class: 'del', 'aria-label': 'Delete ' + (p.title || 'untitled day'), onclick: () => delPlan(p) }, svg('<path d="M3 5.500h14M8 5V3h4v2M5 5.500l1 12h8l1-12M8.500 8.500v6M11.500 8.500v6" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/>', 'sym')))), 4)] : null,
     liveBtn(),
