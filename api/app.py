@@ -20,11 +20,19 @@ class Memory:
     def drop(s, c): s.d.pop(c, None)
 
 class Postgres:
-    def __init__(s, url):
-        from psycopg_pool import ConnectionPool
-        s.p = ConnectionPool(url, min_size=1, max_size=4, open=True, check=ConnectionPool.check_connection)
-        with s.p.connection() as c:
-            c.execute("create table if not exists plans(code text primary key, key text not null, data text not null, updated timestamptz default now())")
+    # Render runs gunicorn with --preload, so this module loads in a parent process and then forks.
+    # Connection pools and threads don't survive a fork: open them in the process that answers requests.
+    def __init__(s, url): s.url, s.pid, s.pool, s.lock = url, None, None, threading.Lock()
+    @property
+    def p(s):
+        with s.lock:
+            if s.pid != os.getpid():
+                from psycopg_pool import ConnectionPool
+                s.pool = ConnectionPool(s.url, min_size=1, max_size=4, open=True, timeout=15, check=ConnectionPool.check_connection)
+                with s.pool.connection() as c:
+                    c.execute("create table if not exists plans(code text primary key, key text not null, data text not null, updated timestamptz default now())")
+                s.pid = os.getpid()
+            return s.pool
     def get(s, code):
         with s.p.connection() as c: return c.execute("select key,data from plans where code=%s", (code,)).fetchone()
     def put(s, code, k, v):
@@ -118,7 +126,12 @@ def keep_awake(url):
             with urllib.request.urlopen(url + "/health", timeout=30) as q: ok = q.status == 200
         except Exception: ok = False
         ping.update(count=ping["count"] + 1, last=now.isoformat(timespec="seconds"), ok=ok)
-if os.environ.get("RENDER_EXTERNAL_URL"): threading.Thread(target=keep_awake, args=(os.environ["RENDER_EXTERNAL_URL"],), daemon=True).start()
+pinging = {"pid": None}
+@app.before_request
+def start_pinger():          # Render's own health check makes the first request within seconds of starting
+    if os.environ.get("RENDER_EXTERNAL_URL") and pinging["pid"] != os.getpid():
+        pinging["pid"] = os.getpid()
+        threading.Thread(target=keep_awake, args=(os.environ["RENDER_EXTERNAL_URL"],), daemon=True).start()
 
 @app.post("/plans")
 def new_plan():
