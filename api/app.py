@@ -129,6 +129,31 @@ def plan(code):
     if r and not hmac.compare_digest(r[0], h(k)): return err("Only the person who made this plan can change it.", 403)
     store(code, h(k), d); return jsonify(ok=True)
 
+# ---------- live lift and run status, from the resort's public status page ----------
+LIVE_URL = "https://www.whistlerblackcomb.com/the-mountain/mountain-conditions/terrain-and-lift-status.aspx"
+live = {"at": 0, "try": 0, "data": None, "why": ""}
+live_lock = threading.Lock()
+def parse_live(html):
+    i = html.index("FR.TerrainStatusFeed"); f, _ = json.JSONDecoder().raw_decode(html, html.index("{", i))
+    lifts = [[l["Name"], l["Status"], l.get("WaitTimeInMinutes"), l.get("OpenTime"), l.get("CloseTime")] for l in f["Lifts"]]
+    runs = [[t["Name"], bool(t["IsOpen"]), bool(t["IsGroomed"])] for g in f["GroomingAreas"] for t in g["Trails"] or []]
+    if not lifts: raise ValueError("no lifts")
+    return {"lifts": lifts, "runs": runs, "date": f["Date"]}
+@app.get("/live")
+def get_live():
+    if not limit("live", 60, 60): return err("Slow down a moment, then try again.", 429)
+    with live_lock:                       # one polite request at most every 2 minutes, however many people are looking
+        if time.time() - max(live["at"], live["try"]) > 120:
+            live["try"] = time.time()
+            try:
+                q = urllib.request.Request(LIVE_URL, headers={"User-Agent": "Whiskeyjack/1.0 (+https://whiskeyjack.onrender.com)", "Accept": "text/html"})
+                with urllib.request.urlopen(q, timeout=20) as r: live["data"] = parse_live(r.read(6_000_000).decode("utf-8", "replace"))
+                live["at"], live["why"] = time.time(), ""
+            except Exception as e:
+                live["why"] = f"{type(e).__name__} {getattr(e, 'code', '')}".strip(); app.logger.warning("live: %s", live["why"])
+    if not live["data"] or time.time() - live["at"] > 3600: return jsonify(error="Live status isn't available right now.", why=live["why"]), 503
+    return jsonify(**live["data"], ago=round(time.time() - live["at"]))
+
 # ---------- crews: live, private, forgotten ----------
 crews, lock = {}, threading.Lock()
 GONE, STALE = 12 * 3600, 30 * 60      # drop people after 12 h, positions after 30 min
