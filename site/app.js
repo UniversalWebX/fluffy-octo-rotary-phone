@@ -55,8 +55,8 @@ async function openCode(raw) {
 
 /* ---------- live lifts and runs, from the resort's status page ---------- */
 const ST = ['Closed', 'Open', 'On hold', 'Scheduled', 'Unknown'], CK = { Closed: '#c0341d', Open: '#2f8f46', 'On hold': '#b87503', Scheduled: '#1f66c1' };
-const key = n => n.toLowerCase().replace(/&|\band\b/g, 'n').replace(/\b(upper|lower|middle|mid|main|right|left|bypass|cat track|weasel|fallaway|glades?|trail)\b/g, '').replace(/[^a-z0-9]/g, '');
-const SAME = { gs: 'gsrun', rossgold: 'rosssgold', krummholz: 'krummholtz', mathewstraverse: 'matthewstraverse', mckonkeys: 'mcconkeys', magiccastlegreen: 'castlegreen', magiccastleblue: 'castleblue', blackcombracecentre: 'racecenter', fluteroad: 'oldfluteroad', jeffsodetojoy: 'jeffsodetojoy', piccoloface: 'piccolomain', enchantedforestadventure: 'enchantedforestadventurezone', twistnshout: 'twistnshout' };
+const key = n => n.toLowerCase().replace(/&|\band\b/g, 'n').replace(/\b(upper|lower|middle|mid|main|right|left|bypass|cat track|weasel|fallaway|glades?|trail|entrance)\b/g, '').replace(/[^a-z0-9]/g, '');
+const SAME = { gs: 'gsrun', rossgold: 'rosssgold', krummholz: 'krummholtz', mathewstraverse: 'matthewstraverse', mckonkeys: 'mcconkeys', magiccastlegreen: 'castlegreen', magiccastleblue: 'castleblue', blackcombracecentre: 'racecenter', fluteroad: 'oldfluteroad', jeffsodetojoy: 'jeffsodetojoy', piccoloface: 'piccolo', enchantedforestadventure: 'enchantedforestadventurezone', twistnshout: 'twistnshout' };
 const keyIx = new Map(); D.names.forEach((n, i) => { if (n) { const k = key(n); if (!keyIx.has(k)) keyIx.set(k, []); keyIx.get(k).push(i); } });
 const here = o => new Date().toLocaleString('sv-SE', { timeZone: 'America/Vancouver', ...o }), today = () => here().slice(0, 10);
 // Live info applies to plans for today. Once the lifts have shut, you're planning another day.
