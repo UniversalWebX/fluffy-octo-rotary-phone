@@ -5,7 +5,7 @@ Ski day planner for Whistler Blackcomb. Static site in `site/`, served by Render
 - `site/app.js`: map, planner, publish dialog, ski mode
 - `site/data.json`, `site/map.webp`: generated from OpenStreetMap lifts and runs (ODbL) and AWS Terrain Tiles by the scripts in `build/`
 
-- `api/app.py`: plan codes (Postgres) and crews (memory only, never written to disk). Deployed by `render.yaml`
+- `api/app.py`: plan codes (Postgres), crews (memory only, never written to disk) and live lift status (read from the resort status page, at most once every 2 minutes). Deployed by `render.yaml`
 
 Optional: set `GITHUB_TOKEN` and `DATA_REPO` (owner/name) on the API service to mirror plans to a repo.
 Render's free Postgres expires after 30 days, so do this to keep codes for the whole season.

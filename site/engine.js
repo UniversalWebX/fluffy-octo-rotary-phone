@@ -5,6 +5,13 @@
   const SPEED = { 1: 15, 2: 19, 3: 13, 4: 9 };           // average km/h, stops included
   const PACE = { easy: 0.7, normal: 1, fast: 1.35 };
   let data, out, names;
+  // Live conditions, set by the app: pen[name index] makes closed runs a last resort, wait(lift) gives minutes in line
+  const live = { pen: {}, wait: () => null };
+  // Lodges and the junctions right beside them
+  const HUTS = [['Chic Pea', [570, 566, 546], 'W'], ['Roundhouse Lodge', [1349, 1401, 870], 'W'], ['Rendezvous Lodge', [1353, 1403], 'B'], ['Crystal Hut', [789, 788, 1389, 790], 'B'], ['Horstman Hut', [1003, 29, 1357], 'B'], ['Glacier Creek Lodge', [654, 142, 141, 653, 1033, 1032], 'B'], ["Raven's Nest", [1369, 1249, 1248, 1208], 'W'], ['Garibaldi Lift Company', [1396, 1400, 1253, 1254, 1255], 'W'], ["Dusty's", [1368, 1276, 457], 'W']];
+  const hutAt = new Map(); HUTS.forEach((h, i) => h[1].forEach(n => hutAt.set(n, i)));
+  const BC = new Set([2, 3, 4, 5, 6, 7, 8, 20, 21, 22, 23, 25, 27, 28]);
+  const mtn = li => BC.has(li) ? 'B' : 'W';
 
   function init(d) {
     data = d; names = d.names;
@@ -62,7 +69,7 @@
         if (!lifts.has(k)) lifts.set(k, { type: 'lift', name: liftLabel(e), li: e[LI], up: e[UP], dist: d, path: s.path(n).concat(i) });
       } else if (e[T] === RUN && e[N] && e[N] !== follow && e[D] <= max) {
         const o = runs.get(e[N]);
-        if (!o) runs.set(e[N], { type: 'run', name: names[e[N]], d: e[D], dist: d, path: s.path(n).concat(i) });
+        if (!o) runs.set(e[N], { type: 'run', name: names[e[N]], ni: e[N], d: e[D], dist: d, path: s.path(n).concat(i) });
       }
     }
     // Skip runs that only touch something else and lead nowhere at this ability level
@@ -83,29 +90,35 @@
 
   // Best ski route from here to every other lift. Changing runs costs a little, so
   // directions stay simple. State = node + the run you are on.
-  function routes(p, max, easy) {
+  const routes = (p, max, easy) => explore(p, max, easy).lifts;
+  function explore(p, max, easy) {
+    const huts = new Map(), via = new Map(), first = followOf(p);
     const W = easy ? { 0: 1, 1: 1, 2: 5, 3: 40, 4: 300 } : { 0: 1, 1: 1, 2: 1, 3: 1.3, 4: 1.3 };
-    const NN = names.length, s0 = nodeOf(p) * NN, best = new Map([[s0, 0]]), via = new Map(), heap = [[0, s0]], res = new Map(), seen = new Set();
+    const NN = names.length, s0 = nodeOf(p) * NN, best = new Map([[s0, 0]]), heap = [[0, s0]], back = new Map(), res = new Map(), seen = new Set();
     const up = i => { while (i) { const j = (i - 1) >> 1; if (heap[j][0] <= heap[i][0]) break; [heap[i], heap[j]] = [heap[j], heap[i]]; i = j; } };
     const pop = () => { const t = heap[0], l = heap.pop(); if (heap.length) { heap[0] = l; let i = 0; for (;;) { let c = 2 * i + 1; if (c >= heap.length) break; if (c + 1 < heap.length && heap[c + 1][0] < heap[c][0]) c++; if (heap[i][0] <= heap[c][0]) break; [heap[i], heap[c]] = [heap[c], heap[i]]; i = c; } } return t; };
+    const trail = x => { const path = [], nm = []; while (back.has(x)) { const v = back.get(x), e = edge(v[0]); path.unshift(v[0]); if (e[T] === RUN && e[N] && nm[0] !== e[N]) nm.unshift(e[N]); x = v[1]; } return { path, nm: nm.filter((k, i) => i || k !== first) }; };
     while (heap.length) {
       const [d, st] = pop(); if (seen.has(st)) continue; seen.add(st);
-      const n = Math.floor(st / NN), on = st % NN;
+      const n = Math.floor(st / NN), on = st % NN, hi = hutAt.get(n);
+      if (hi !== undefined && !huts.has(hi)) { const q = trail(st); huts.set(hi, { type: 'hut', name: HUTS[hi][0], mtn: HUTS[hi][2], dist: d, path: q.path, on: on ? names[on] : '' }); }
       for (const i of out[n]) {
         const e = edge(i);
         if (e[T] === LIFT) {
           const k = e[LI] + ':' + e[UP];
-          if (!res.has(k)) { const path = [i]; let x = st; while (via.has(x)) { const v = via.get(x); path.unshift(v[0]); x = v[1]; } res.set(k, { type: 'lift', name: liftLabel(e), li: e[LI], up: e[UP], dist: d, path }); }
+          if (!res.has(k)) { const path = trail(st).path.concat(i); res.set(k, { type: 'lift', name: liftLabel(e), li: e[LI], up: e[UP], dist: d, path }); }
           continue;
         }
         if (e[D] > max) continue;
         const nm = e[T] === RUN && e[N] ? e[N] : on;
-        const nd = d + e[LEN] * (e[T] === WALK ? 3 : W[e[D]] * (e[N] ? 1 : 1.2)) + (nm !== on ? 220 : 0), ns = e[B] * NN + nm;
+        // "Green Acres via Jolly Green Giant": runs one turn away
+        if (nm !== on && nm !== first && !via.has(nm) && d < 4500) { const q = trail(st); if (q.nm.length === 1 && q.nm[0] !== nm) via.set(nm, { type: 'run', name: names[nm], ni: nm, d: e[D], dist: q.path.reduce((a, k) => a + edge(k)[LEN], 0), via: names[q.nm[0]], path: q.path.concat(i) }); else if (!q.nm.length) via.set(nm, null); }
+        const nd = d + e[LEN] * (e[T] === WALK ? 3 : W[e[D]] * (e[N] ? 1 : 1.2) * (live.pen[e[N]] || 1)) + (nm !== on ? 220 : 0), ns = e[B] * NN + nm;
         if (nd >= (best.get(ns) ?? Infinity)) continue;
-        best.set(ns, nd); via.set(ns, [i, st]); heap.push([nd, ns]); up(heap.length - 1);
+        best.set(ns, nd); back.set(ns, [i, st]); heap.push([nd, ns]); up(heap.length - 1);
       }
     }
-    return [...res.values()];
+    return { lifts: [...res.values()], huts: [...huts.values()], via: [...via.values()].filter(o => o && leadsToLift(edge(o.path[o.path.length - 1])[B], max)) };
   }
 
   // Group the edge list into human steps: a lift, a run, or a connector.
@@ -147,7 +160,7 @@
     let t = toMin(p.time || '09:00');
     for (const g of r) {
       g.t0 = t;
-      if (g.lift) t += g.lift.min + (p.wait ?? 5);
+      if (g.lift) { g.wait = live.wait(g.lift.li) ?? p.wait ?? 5; t += g.lift.min + g.wait; }
       for (const i of g.items) { i.t0 = t; t += i.kind === 'break' ? i.brk.min : i.hours * 60 / PACE[p.pace || 'normal']; }
       g.t1 = t;
     }
@@ -212,7 +225,7 @@
     let t = toMin(p.time || '09:00');
     stages(p).forEach((g, si) => {
       const add = (kind, min, es, o) => { if (min <= 0) return; const pts = es.flatMap(i => { const q = edge(i)[G], r = []; for (let k = 0; k < q.length; k += 2) r.push([q[k], q[k + 1]]); return r; }); let c = 0; const cum = pts.map((q, i) => c += i ? Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) : 0); out.push({ kind, t0: t, t1: t += min, pts, cum, stage: si, ...o }); };
-      if (g.lift) { const e = edge(g.lift.edges[0]); add('wait', p.wait ?? 5, [], { name: 'In line for ' + g.lift.name, at: e[G].slice(0, 2) }); add('lift', g.lift.min, g.lift.edges, { name: g.lift.name, li: g.lift.li }); }
+      if (g.lift) { const e = edge(g.lift.edges[0]); add('wait', g.wait, [], { name: 'In line for ' + g.lift.name, at: e[G].slice(0, 2) }); add('lift', g.lift.min, g.lift.edges, { name: g.lift.name, li: g.lift.li }); }
       for (const i of g.items) i.kind === 'break' ? add('break', i.brk.min, [], { name: i.brk.name, at: null }) : add('run', i.hours * 60 / P, i.edges, { name: i.name || 'Crossing over', d: i.nm ? i.d : 0 });
     });
     let last = null; for (const x of out) { if (x.pts.length) last = x.pts[x.pts.length - 1]; else if (!x.at) x.at = last || [0, 0]; }
@@ -226,5 +239,53 @@
     return { seg: x, x: a[0] + (b[0] - a[0]) * u, y: a[1] + (b[1] - a[1]) * u, a: Math.atan2(b[1] - a[1], b[0] - a[0]) };
   }
 
-  root.Engine = { info, splice, connect, timeline, posAt, liftLabel,  init, options, routes, steps, stages, stats, encode, decode, clock, toMin, edge, nodeOf, followOf, RUN, WALK, LIFT, A, B, T, N, D, LEN, DROP, G, LI, UP };
+  // Build a day. o = { max, easy, end, area: 'W' | 'B' | 'both', lunch, open(li, up, minute) }
+  function autoplan(p, o) {
+    const P = PACE[p.pace || 'normal'], used = {}, runsDone = {}, t0 = stats(p).end, bases = data.starts, homeIx = bases.findIndex(s => s[1] === p.start);
+    const baseM = [ 'W', 'B', 'W', 'B' ], note = i => { const e = edge(i); if (e[T] === LIFT) used[e[LI]] = (used[e[LI]] || 0) + 1; else if (e[N]) runsDone[e[N]] = (runsDone[e[N]] || 0) + 1; };
+    p.edges.forEach(note); let t = t0, lunch = !o.lunch || (p.breaks || []).length > 0, crossed = p.edges.some(i => edge(i)[LI] === 9), added = 0;
+    let area = p.edges.length ? mountain(p) : o.area === 'both' ? baseM[homeIx] || 'W' : o.area; const cross = t0 + (o.end - t0) * .5;
+    const skiMin = path => info(path).min / P, wait = li => live.wait(li) ?? p.wait ?? 5;
+    // Way home from where the plan is now: ski out if it's open, or ride a gondola down
+    const home = q => {
+      const want = o.area === 'both' || (baseM[homeIx] || 'W') !== mountain(q) ? [0, 1, 2] : [homeIx === 3 ? 1 : homeIx];
+      let bestH = null; const at = nodeOf(q), k = bases.findIndex((s, i) => i < 4 && s[1] === at); if (q.edges.length && k >= 0) return { path: [], min: 0, name: bases[k][0] };
+      for (const l of routes(q, o.max, true)) {
+        const e = edge(l.path[l.path.length - 1]), dl = l.name.startsWith('Download'), node = dl ? e[B] : e[A], i = bases.findIndex(s => s[1] === node); if (!want.includes(i)) continue;
+        if (dl && !o.open(l.li, l.up, null)) continue; const path = dl ? l.path : l.path.slice(0, -1), shut = path.some(x => (live.pen[edge(x)[N]] || 1) > 5);
+        const m = skiMin(path) + (dl ? data.lifts[l.li][2] + 3 : 0), sc = m + (shut ? 500 : 0); if (!bestH || sc < bestH.sc) bestH = { path, min: m, sc, name: bases[i][0], shut };
+      } return bestH; };
+    for (let n = 0; n < 30 && t < o.end - 10; n++) {
+      if (!lunch && t >= 11 * 60 + 40) {
+        const h = explore(p, o.max, o.easy).huts.filter(x => x.mtn === mountain(p) && !/Garibaldi|Dusty/.test(x.name) && skiMin(x.path) < 16 && !x.path.some(i => (live.pen[edge(i)[N]] || 1) > 5)).sort((a, b) => a.dist - b.dist)[0];
+        if (h) { p.edges.push(...h.path); h.path.forEach(note); p.breaks.push({ at: p.edges.length, min: 45, name: 'Lunch at ' + h.name }); t += skiMin(h.path) + 45; lunch = true; continue; }
+        if (t > 13 * 60 + 15) lunch = true;
+      }
+      if (o.area === 'both' && !crossed && t > cross) { area = area === 'W' ? 'B' : 'W'; crossed = true; }
+      const here = mountain(p), c = [];
+      for (const l of routes(p, o.max, o.easy)) {
+        if (l.name.startsWith('Download') || /\((to|from) |Magic Chair/.test(l.name)) continue;
+        const f = info(l.path), ski = f.min / P, arr = t + ski, L = data.lifts[l.li], p2 = l.li === 9;
+        if (!o.open(l.li, l.up, arr) || l.path.some(i => (live.pen[edge(i)[N]] || 1) > 5)) continue;
+        if (p2 ? here === area : mtn(l.li) !== area) continue;
+        let km = 0; for (const i of l.path) { const e = edge(i); if (e[T] === RUN) km += e[LEN] / 1000 * (runsDone[e[N]] ? .3 : 1) * (e[D] === o.max ? 1.25 : 1); }
+        const mins = ski + wait(l.li) + L[2], val = (km + (L[7] - L[6]) / 1000 * .9 + (p2 ? 9 : 0)) / (mins + 4) * (1 / (1 + (used[l.li] || 0) * .55)) * (.85 + Math.random() * .3) * (p.edges.length && L[6] < 800 ? .3 : 1) * (/Olympic/.test(l.name) ? .25 : 1);
+        c.push({ l, mins, val });
+      }
+      c.sort((a, b) => b.val - a.val); let done = false;
+      for (const x of c.slice(0, 5)) {
+        const q = { start: p.start, edges: p.edges.concat(x.l.path) }, h = home(q); if (!h || t + x.mins + h.min > o.end + 5) continue;
+        p.edges.push(...x.l.path); x.l.path.forEach(note); t += x.mins; done = true; added++; break;
+      }
+      if (!done) break;
+    }
+    const h = p.edges.length && home(p); if (h) p.edges.push(...h.path);
+    return { added, home: h && h.name, shut: h && h.shut };
+  }
+  function mountain(p, upto) {
+    for (let i = (upto ?? p.edges.length) - 1; i >= 0; i--) { const e = edge(p.edges[i]); if (e[T] === LIFT) return e[LI] === 9 ? (e[UP] ? 'B' : 'W') : mtn(e[LI]); }
+    return [1, 3].includes(data.starts.findIndex(s => s[1] === p.start)) ? 'B' : 'W';
+  }
+
+  root.Engine = { live, explore, autoplan, mountain, mtn, HUTS,  info, splice, connect, timeline, posAt, liftLabel,  init, options, routes, steps, stages, stats, encode, decode, clock, toMin, edge, nodeOf, followOf, RUN, WALK, LIFT, A, B, T, N, D, LEN, DROP, G, LI, UP };
 })(typeof window === 'undefined' ? globalThis : window);

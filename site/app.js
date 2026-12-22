@@ -1,7 +1,6 @@
 (async () => {
 const E = window.Engine, $ = s => document.querySelector(s), panel = $('#panel'), app = $('#app'), dlg = $('#dlg');
 const COL = { 1: '#2f8f46', 2: '#1f66c1', 3: '#15191c', 4: '#15191c' }, LV = { 1: 'Green', 2: 'Blue', 3: 'Black', 4: 'Double black' };
-const HUTS = { 'Whistler Village Gondola': 'Roundhouse Lodge', 'Emerald 6 Express': 'Roundhouse Lodge', 'Big Red Express': 'Roundhouse Lodge', 'Garbanzo Express': 'Chic Pea', 'Creekside Gondola': "Raven's Nest", 'Blackcomb Gondola': 'Rendezvous Lodge', 'Catskinner Express': 'Rendezvous Lodge', 'PEAK 2 PEAK to Blackcomb': 'Rendezvous Lodge', 'PEAK 2 PEAK to Whistler': 'Roundhouse Lodge', 'Crystal Ridge Express': 'Crystal Hut', '7th Heaven Express': 'Horstman Hut' };
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('wj-' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('wj-' + k, JSON.stringify(v)); } catch {} } };
 
 // tiny element helper; text always goes in as text
@@ -28,7 +27,7 @@ try {
 E.init(D);
 
 /* ---------- state ---------- */
-const S = { view: 'home', plan: null, max: store.get('max', 2), tab: store.get('tab', 'lift'), easy: store.get('easy', true), layers: false, edit: null, hist: [], cum: 0, sim: null, people: [], stage: 0, opts: [], hover: null, shared: false, gps: null };
+const S = { view: 'home', plan: null, max: store.get('max', 2), tab: 'my', auto: store.get('auto', { end: '15:00', area: 'both', lunch: true }), live: null, ctx: null, easy: store.get('easy', true), layers: false, edit: null, hist: [], cum: 0, sim: null, people: [], stage: 0, opts: [], hover: null, shared: false, gps: null };
 const blank = start => ({ id: Date.now().toString(36), start, edges: [], breaks: [], title: '', by: store.get('by', ''), date: '', time: '09:00', pace: 'normal', wait: 5, note: '' });
 const save = () => { if (!S.plan || S.shared || S.edit || S.demo) return; push(); const a = store.get('plans', []).filter(p => p.id !== S.plan.id); if (S.plan.edges.length) a.unshift(S.plan); store.set('plans', a.slice(0, 40)); };
 
@@ -54,6 +53,67 @@ async function openCode(raw) {
   try { const p = E.decode(cache[c]); p.code = c; if (mine) { open(Object.assign(mine, p)); } else open(p, true); history.replaceState(null, '', '#/c/' + c); } catch (e) { viewHome(); toast(e.message); }
 }
 
+/* ---------- live lifts and runs, from the resort's status page ---------- */
+const ST = ['Closed', 'Open', 'On hold', 'Scheduled', 'Unknown'], CK = { Closed: '#c0341d', Open: '#2f8f46', 'On hold': '#b87503', Scheduled: '#1f66c1' };
+const key = n => n.toLowerCase().replace(/&|\band\b/g, 'n').replace(/\b(upper|lower|middle|mid|main|right|left|bypass|cat track|weasel|fallaway|glades?|trail)\b/g, '').replace(/[^a-z0-9]/g, '');
+const SAME = { gs: 'gsrun', rossgold: 'rosssgold', krummholz: 'krummholtz', mathewstraverse: 'matthewstraverse', mckonkeys: 'mcconkeys', magiccastlegreen: 'castlegreen', magiccastleblue: 'castleblue', blackcombracecentre: 'racecenter', fluteroad: 'oldfluteroad', jeffsodetojoy: 'jeffsodetojoy', piccoloface: 'piccolomain', enchantedforestadventure: 'enchantedforestadventurezone', twistnshout: 'twistnshout' };
+const keyIx = new Map(); D.names.forEach((n, i) => { if (n) { const k = key(n); if (!keyIx.has(k)) keyIx.set(k, []); keyIx.get(k).push(i); } });
+const here = o => new Date().toLocaleString('sv-SE', { timeZone: 'America/Vancouver', ...o }), today = () => here().slice(0, 10);
+// Live info applies to plans for today. Once the lifts have shut, you're planning another day.
+const liveOn = p => S.live && (!p || ((!p.date || p.date === today()) && nowMin() < 960));
+const mins = t => t ? E.toMin(t) : null, nowMin = () => E.toMin(here().slice(11, 16));
+function digest(q) {
+  const lifts = new Map(q.lifts.map(l => [l[0].replace(/\s+/g, ' '), { s: ST[l[1]] || String(l[1]), wait: l[2], open: l[3], close: l[4] }])), runs = {};
+  const find = n => { const m = n.match(/^(Whistler Village|Blackcomb|Excalibur) Gondola(?: \((to|from))?/); if (!m) return lifts.get(n) || null; const a = lifts.get(m[1] + ' Gondola - Lower'), b = lifts.get(m[1] + ' Gondola - Upper'); if (m[2]) return (m[2] === 'to' ? a : b) || null; return a && b ? { ...a, s: a.s === 'Open' && b.s !== 'Open' ? b.s : a.s, close: b.close } : null; };
+  for (const [n, open, groomed] of q.runs) { let k = key(n); k = SAME[k] || k; const ids = k === 'harmonyhorseshoes' ? D.names.flatMap((x, i) => /^Horseshoe \d/.test(x) ? [i] : []) : k === 'camelhumps' ? D.names.flatMap((x, i) => /^Camel Hump/.test(x) ? [i] : []) : keyIx.get(k) || []; for (const i of ids) { const o = runs[i] ||= { open: 0, shut: 0, groomed: 0 }; open ? o.open++ : o.shut++; if (groomed) o.groomed++; } }
+  return { at: Date.now() - q.ago * 1000, li: D.lifts.map(l => find(l[0])), runs, all: q.runs };
+}
+const runSt = ni => { const o = S.live?.runs[ni]; return !o ? null : !o.open ? 'Closed' : o.shut ? 'Partly open' : 'Open'; };
+// What to say about a lift. Wait times only mean something while it's running.
+function liftSt(li) {
+  const o = S.live?.li[li]; if (!o) return { s: '', t: S.live ? 'No live info' : '', c: '#5c6d79' };
+  let t = o.s; if (o.s === 'Open') t = o.wait == null ? 'Open' : o.wait < 1 ? 'No wait' : `${o.wait} min wait`; else if (o.s === 'Scheduled') t = mins(o.open) > nowMin() ? 'Opens ' + E.clock(mins(o.open)).replace(' am', '').replace(' pm', '') : 'Opening soon';
+  return { ...o, t, c: CK[o.s] || '#5c6d79' };
+}
+const badge = q => q.t ? h('span', { class: 'bdg', style: `--c:${q.c}` }, q.t) : null;
+const runBadge = ni => { const q = runSt(ni); return q && q !== 'Open' ? h('span', { class: 'bdg', style: `--c:${q === 'Closed' ? CK.Closed : CK['On hold']}` }, q) : null; };
+function conditions(p) {
+  const on = liveOn(p); E.live.pen = {}; if (on) for (const i in S.live.runs) { const q = runSt(i); E.live.pen[i] = q === 'Closed' ? 25 : q === 'Partly open' ? 1.25 : 1; }
+  E.live.wait = li => { if (!on) return null; const o = S.live.li[li]; return o && o.s === 'Open' && o.wait != null ? o.wait : null; };
+}
+// Can you load this lift at that time? No live info means use the usual hours.
+const canRide = p => (li, up, t) => { const o = liveOn(p) ? S.live.li[li] : null; if (o && (o.s === 'Closed' || o.s === 'On hold')) return false; if (liveOn(p) && !o) return false; if (t == null) return true; return t >= (mins(o?.open) ?? 540) - 8 && t <= (mins(o?.close) ?? 930); };
+let lt = 0;
+async function getLive() {
+  clearTimeout(lt); const first = !S.live;
+  try { const q = await fetch(API + '/live'); if (q.ok) { S.live = digest(await q.json()); redraw(); if (S.view === 'live') viewLive(); else if (S.view === 'home') { const b = $('#livebtn'); if (b) b.replaceWith(liveBtn()); } else if (first && S.view === 'plan' && !S.shared && !S.demo) { const y = panel.querySelector('.scroll').scrollTop; viewPlan(); panel.querySelector('.scroll').scrollTop = y; } } } catch {}
+  if (S.live && Date.now() - S.live.at > 36e5) S.live = null;
+  lt = setTimeout(function again() { if (document.hidden) lt = setTimeout(again, 15000); else getLive(); }, S.live ? 150000 : 60000);
+}
+
+/* ---------- the bird, dressed for wherever you are ---------- */
+const HAT = c => c ? `<g><path d="M29 21C28 9 45 6 48 20z" fill="${c}"/><path d="M27.500 22.500c6-4.500 15-5 21.500-1.500l-.5-4c-7-3-15-2.500-21 1.500z" fill="${c === '#15191c' ? '#4a545c' : '#ffd9cf'}"/><circle cx="38" cy="8.500" r="3.800" fill="#fff" stroke="${c}" stroke-width="1"/></g>` : '';
+const BODY = (c, wing) => `<path d="M12 40c4-15 14-23 26-22 6 .5 9 4 10 8l7 3-7 2c-1 10-9 17-20 17l-8 7-2-1 4-8c-4-1-7-3-10-6z" fill="#e6edf1" stroke="#24313b" stroke-width="1.200" stroke-linejoin="round"/><path d="M24 20c5-3 13-4 18 0 3 2 5 4 6 6-7 1-13-1-24-6z" fill="#6d7f8c"/>${wing === false ? '' : '<path class="wing" d="M15 42c8 0 16-3 22-9 0 9-7 14-16 14z" fill="#8fa0ac"/>'}<circle cx="43" cy="26" r="2.200" fill="#24313b"/>${HAT(c)}`;
+const RED = '#d4341a', BLK = '#15191c';
+function birdArt({ k = 'perch', m = '' } = {}, cable = true) {
+  const c = m === 'B' ? BLK : m === 'W' ? RED : '', legs = '<path d="M26 47v7M31 47v7" stroke="#e2461f" stroke-width="2"/>';
+  if (k === 'chair') return `${cable ? '<path d="M2 9L62 1" stroke="#24313b" stroke-width="2"/>' : ''}<path d="M50 3v46M50 49H12V36M12 49v3h38" stroke="#24313b" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(3 9) scale(.78)">${BODY(c)}</g><path d="M22 50v7M28 50v7" stroke="#e2461f" stroke-width="2"/><path d="M15 58.500h21" stroke="#1f66c1" stroke-width="2.500" stroke-linecap="round"/>`;
+  if (k === 'gondola') return `${cable ? '<path d="M2 7L62 3" stroke="#24313b" stroke-width="2"/>' : ''}<path d="M32 5v9" stroke="#24313b" stroke-width="3"/><rect x="8" y="13" width="48" height="46" rx="12" fill="#e2461f" stroke="#24313b" stroke-width="1.500"/><svg x="13" y="18" width="38" height="25" viewBox="0 0 38 25"><rect width="38" height="25" rx="6" fill="#dff0fa"/><g transform="translate(-9 -.5) scale(.8)">${BODY(c)}</g></svg><path d="M32 45v12" stroke="#a92f0e" stroke-width="1.500"/>`;
+  if (k === 'p2p') return `<path d="M0 12L64 5M0 21L64 14" stroke="#24313b" stroke-width="1.800"/><g class="dangle"><path d="M22 36C15 30 14 20 17 11M36 33c5-6 7-10 8-16" stroke="#8fa0ac" stroke-width="5" fill="none" stroke-linecap="round"/><circle cx="17" cy="10.500" r="2.600" fill="#24313b"/><circle cx="44" cy="16.500" r="2.600" fill="#24313b"/><g transform="translate(6 19) scale(.78)">${BODY(c, false)}<path d="M25 47l-2 8M31 47l1 8" stroke="#e2461f" stroke-width="2.400" stroke-linecap="round"/></g></g>`;
+  if (k === 'ski') return `<g transform="translate(0 -1) rotate(6 32 40)">${BODY(c)}${legs}</g><path d="M8 52l42 6c4 .5 6-1 7-3" stroke="#e2461f" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M36 38l-9 17" stroke="#24313b" stroke-width="1.800" stroke-linecap="round"/>`;
+  if (k === 'cafe') return `${BODY(c)}${legs}<path d="M8 55h50" stroke="#24313b" stroke-width="2.500" stroke-linecap="round"/><path d="M44 44h10v7a3 3 0 01-3 3h-4a3 3 0 01-3-3zM54 46h2a2 2 0 010 4h-2" fill="#fff" stroke="#24313b" stroke-width="1.500"/><path d="M47 41c-1-2 1-2 0-4M51 41c-1-2 1-2 0-4" stroke="#8b9ba6" stroke-width="1.300" fill="none"/>`;
+  return `${BODY(c)}${legs}<path d="M18 55h22" stroke="#24313b" stroke-width="2.500" stroke-linecap="round"/>`;
+}
+const SAY = { chair: 'on a chairlift', gondola: 'in a gondola', p2p: 'dangling from the PEAK 2 PEAK', ski: 'skiing', cafe: 'on a break', perch: 'ready to go' };
+const birdURL = c => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64"><rect width="64" height="64" fill="#cfe2ee"/>${birdArt(c)}</svg>`);
+const rideKind = li => li === 9 ? 'p2p' : D.lifts[li][1] === 'gondola' ? 'gondola' : 'chair';
+const ctxAt = p => { if (!p || !p.edges.length) return { k: 'perch' }; const n = p.edges.length, m = E.mountain(p); return { k: p.breaks.some(b => b.at === n) ? 'cafe' : 'ski', m }; };
+const upto = i => { const st = E.stages(S.plan); let n = 0; for (let k = 0; k <= i && k < st.length; k++) for (const x of [st[k].lift, ...st[k].items]) if (x) n = Math.max(n, x.to); return n; };
+function ctxSki() { const g = E.stages(S.plan)[S.stage]; if (!g.lift) return { k: 'ski', m: E.mountain(S.plan, 0) }; const after = E.mountain(S.plan, g.lift.to), before = E.mountain(S.plan, g.lift.from); let onLift = true; if (S.gps && S.track) { const t = S.track.filter(p => p.stage === S.stage), e = D.edges[g.lift.edges[0]][E.G], a = e[e.length - 2], b = e[e.length - 1]; const top = t.find(p => Math.hypot(p.x - a, p.y - b) < 6); onLift = !top || S.cum < top.cum; } return onLift ? { k: rideKind(g.lift.li), m: g.lift.li === 9 ? before : after } : { k: 'ski', m: after }; }
+const ctxSim = seg => { const st = E.stages(S.plan)[seg.stage], m = E.mountain(S.plan, st.lift ? st.lift.to : 0), b = E.mountain(S.plan, st.lift ? st.lift.from : 0); return seg.kind === 'lift' ? { k: rideKind(seg.li), m: seg.li === 9 ? b : m } : seg.kind === 'break' ? { k: 'cafe', m } : seg.kind === 'wait' ? { k: 'perch', m: b } : { k: 'ski', m }; };
+function setBird(c) { const k = JSON.stringify(c); if (S.bk === k && $('.logo')) return; S.bk = k; const el = $('.logo'); if (el) el.replaceWith(logo(c)); }
+const logo = c => { const v = svg(birdArt(c), 'logo', '0 0 64 64'); v.removeAttribute('aria-hidden'); v.setAttribute('role', 'img'); v.setAttribute('aria-label', `Whiskeyjack ${SAY[c?.k || 'perch']}`); return v; };
+
 /* ---------- map ---------- */
 const fx = $('#fx'), fc = fx.getContext('2d'), cv = $('#map'), cx = cv.getContext('2d'), wrap = $('#mapwrap');
 const V = { s: 1, x: 0, y: 0 }; let cw = 1, ch = 1, dpr = 1, raf = 0, anim = null, pulse = 0;
@@ -64,7 +124,7 @@ const mid = g => { let L = 0; const seg = []; for (let i = 2; i < g.length; i +=
 const runLab = [...byName].map(([n, es]) => { const i = es.reduce((a, b) => D.edges[a][E.LEN] > D.edges[b][E.LEN] ? a : b); return { n: D.names[n], len: es.reduce((a, b) => a + D.edges[b][E.LEN], 0), d: D.edges[i][E.D], ...mid(D.edges[i][E.G]) }; }).sort((a, b) => b.len - a.len);
 const liftEdges = []; D.edges.forEach((e, i) => { if (e[E.T] === E.LIFT && e[E.UP]) liftEdges.push(i); });
 const partial = n => /\((to|from) /.test(n);
-const liftLab = liftEdges.filter(i => !partial(D.lifts[D.edges[i][E.LI]][0])).map(i => ({ n: D.lifts[D.edges[i][E.LI]][0].replace(/ Express| 6 Express/, ''), ...mid(D.edges[i][E.G]) }));
+const liftLab = liftEdges.filter(i => !partial(D.lifts[D.edges[i][E.LI]][0])).map(i => ({ li: D.edges[i][E.LI], n: D.lifts[D.edges[i][E.LI]][0].replace(/ Express| 6 Express/, ''), ...mid(D.edges[i][E.G]) }));
 const PLACES = D.starts.map(s => { const e = D.edges.find(e => e[E.A] === s[1] && e[E.T] === E.LIFT); return { n: s[0], x: e[E.G][0], y: e[E.G][1] }; });
 
 function size() { dpr = Math.min(2.5, devicePixelRatio || 1); cw = wrap.clientWidth; ch = wrap.clientHeight; cv.width = cw * dpr; cv.height = ch * dpr; fx.width = cw * dpr; fx.height = ch * dpr; }
@@ -117,13 +177,13 @@ function draw(now) {
   clamp(); boxes = [];
   cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.fillStyle = '#5f8580'; cx.fillRect(0, 0, cw, ch); cx.translate(V.x, V.y); cx.scale(V.s, V.s); cx.lineCap = cx.lineJoin = 'round';
   cx.imageSmoothingQuality = 'high'; cx.drawImage(img, 0, 0, D.w, D.h);
-  const sim = S.view === 'sim', ski = S.view === 'ski', homeV = S.view === 'home' || S.view === 'crew', plan = S.view === 'plan', all = S.layers && !ski && !sim;
-  const rw = Math.min(3, 1.1 + V.s * .9), st = S.plan ? E.stages(S.plan) : [];
+  const sim = S.view === 'sim', ski = S.view === 'ski', homeV = ['home', 'crew', 'live', 'load'].includes(S.view), plan = S.view === 'plan', all = S.layers && !ski && !sim;
+  const rw = Math.min(3, 1.1 + V.s * .9), st = S.plan ? E.stages(S.plan) : [], lv = liveOn(S.plan);
   cx.globalAlpha = all ? .85 : homeV ? .6 : .16;
-  D.edges.forEach((e, i) => { if (e[E.T] === E.RUN && (homeV || all || e[E.D] <= S.max)) stroke(i, homeV || all ? rw : 1.3, COL[e[E.D]]); });
+  D.edges.forEach((e, i) => { if (e[E.T] === E.RUN && (homeV || all || e[E.D] <= S.max)) { const shut = lv && runSt(e[E.N]) === 'Closed'; if (shut) cx.globalAlpha *= .45; stroke(i, homeV || all ? rw : 1.3, shut ? '#8a4a3c' : COL[e[E.D]], shut ? [3, 5] : null); if (shut) cx.globalAlpha /= .45; } });
   if (homeV || all) { cx.globalAlpha = .6; CL.forEach(p => { cx.lineWidth = 1.8 / V.s; cx.strokeStyle = '#8a4a3c'; cx.setLineDash([2 / V.s, 5 / V.s]); cx.stroke(p); }); }
   cx.globalAlpha = homeV || all ? .9 : .38;
-  for (const i of liftEdges) { if (partial(D.lifts[D.edges[i][E.LI]][0])) continue; const p2 = D.edges[i][E.G]; stroke(i, V.s < .4 ? 1.3 : 2, '#3b2430'); cx.fillStyle = '#3b2430'; for (const k of [0, p2.length - 2]) { cx.beginPath(); cx.arc(p2[k], p2[k + 1], (V.s < .4 ? 2 : 3.2) / V.s, 0, 7); cx.fill(); } }
+  for (const i of liftEdges) { if (partial(D.lifts[D.edges[i][E.LI]][0])) continue; const p2 = D.edges[i][E.G]; const q = lv ? liftSt(D.edges[i][E.LI]) : {}; stroke(i, V.s < .4 ? 1.3 : 2, '#3b2430', q.s === 'Closed' ? [4, 6] : null); cx.fillStyle = q.s ? q.c : '#3b2430'; for (const k of [0, p2.length - 2]) { cx.beginPath(); cx.arc(p2[k], p2[k + 1], (V.s < .4 ? 2.6 : 4.2) / V.s, 0, 7); cx.fill(); } }
   cx.globalAlpha = 1;
   let cur = null; const last = st[st.length - 1];
   if (S.plan) {
@@ -131,18 +191,18 @@ function draw(now) {
     else if (plan && !S.shared && last) { st.forEach(g => { if (g !== last) for (const e of stageEdges(g)) { stroke(e, 4.5, '#ffffff99'); stroke(e, 2.4, '#e2461fa0'); } }); const l = stageEdges(last); route(l, true); arrows(l); }
     else for (const e of S.plan.edges) { stroke(e, 7, '#ffffffc0'); stroke(e, 4, sim ? '#e2461f99' : '#e2461f'); }
     if (S.edit && S.edit.tail.length) for (const e of S.edit.tail) stroke(e, 3, '#24313b99', [4, 6]);
-    if (plan && !S.shared && S.tab === 'run') for (const o of S.opts) { if (o.type !== 'run' || S.hover === o) continue; const i = o.path[o.path.length - 1]; stroke(i, 9, '#ffffffd0'); stroke(i, 5, COL[o.d]); }
+    if (plan && !S.shared && S.tab === 'my') for (const o of S.opts) { if (o.type !== 'run' || o.via || S.hover === o) continue; const i = o.path[o.path.length - 1]; stroke(i, 9, '#ffffffd0'); stroke(i, 5, COL[o.d]); }
     if (S.hover) { const es = S.hover.type === 'run' ? S.hover.path.concat(follow(S.hover)) : S.hover.path; for (const i of es) stroke(i, 12, '#fff'); for (const i of es) stroke(i, 7, '#f7a928'); }
   }
   cx.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (S.plan && !sim) {
     if (ski) { const e0 = D.edges[cur[0]], e1 = D.edges[cur[cur.length - 1]], g = st[S.stage]; pin(e1[E.G], 1, g.next ? g.next.name : 'Finish', '#24313b'); pin(e0[E.G], 0, g.lift ? 'Load here' : 'Start', '#e2461f'); }
-    else { const n = S.plan.edges.length, s = PLACES[D.starts.findIndex(s => s[1] === S.plan.start)]; if (n) pin(D.edges[S.plan.edges[n - 1]][E.G], 1, S.shared ? 'Finish' : 'You are here', '#e2461f'); else if (s) pin([s.x, s.y], 0, 'Start here', '#e2461f'); }
+    else { const n = S.plan.edges.length, s = PLACES[D.starts.findIndex(s => s[1] === S.plan.start)]; if (n) { if (S.shared) pin(D.edges[S.plan.edges[n - 1]][E.G], 1, 'Finish', '#e2461f'); } else if (s) pin([s.x, s.y], 0, 'Start here', '#e2461f'); }
   }
   if (cur) { const seen = new Set(); for (const s of st[S.stage].items) if (s.nm && !seen.has(s.nm)) { seen.add(s.nm); const i = s.edges.reduce((a, b) => D.edges[a][E.LEN] > D.edges[b][E.LEN] ? a : b), m = mid(D.edges[i][E.G]); label(s.name, m.x, m.y - 16 / V.s, { bg: COL[s.d] || '#24313b', c: '#fff', s: 13.5, w: 700 }); } }
-  if (plan && !S.shared) { let k = 0; for (const o of S.opts) { if (o.type === 'run') { if (S.tab !== 'run' || (V.s < .8 && k > 4)) continue; k++; const m = mid(D.edges[o.path[o.path.length - 1]][E.G]); label(o.name, m.x, m.y - 13 / V.s, { bg: COL[o.d], c: '#fff', s: 12.5, w: 700 }); } else if (S.tab === 'lift' && !o.name.startsWith('Download')) { const g = D.edges[o.path[o.path.length - 1]][E.G]; label(o.name.replace(/ Express| 6 Express/, ''), g[0], g[1] + 15 / V.s, { bg: '#fffffff5', c: '#24313b', s: 13, w: 750 }); } } }
+  if (plan && !S.shared) { let k = 0; for (const o of S.opts) { if (o.type === 'run') { if (o.via || (V.s < .8 && k > 3)) continue; k++; const m = mid(D.edges[o.path[o.path.length - 1]][E.G]); label(o.name, m.x, m.y - 13 / V.s, { bg: COL[o.d], c: '#fff', s: 12.5, w: 700 }); } else if (o.type === 'hut') { const m = hutXY(o); if (m) label(o.name, m[0], m[1] + 14 / V.s, { bg: '#f7a928', c: '#24313b', s: 12.5, w: 750 }); } else { const g = D.edges[o.path[o.path.length - 1]][E.G]; label(short(o.name), g[0], g[1] + 15 / V.s, { bg: '#fffffff5', c: '#24313b', s: 13, w: 750 }); } } }
   if (homeV || V.s < .7) for (const p of PLACES) label(p.n, p.x, p.y + 22 / V.s, { s: 13.5, w: 750, bg: '#24313be6', c: '#fff' });
-  if (homeV || all ? V.s > .42 : V.s > 1.7) for (const l of liftLab) label(l.n, l.x, l.y, { a: l.a, bg: '#fffffff0', c: '#3b2430', s: 12, w: 700 });
+  if (homeV || all ? V.s > .42 : V.s > 1.7) for (const l of liftLab) label(l.n + (lv && liftSt(l.li).s === 'Open' && liftSt(l.li).wait > 0 ? ` ${liftSt(l.li).wait} min` : lv && liftSt(l.li).s === 'Closed' ? ' closed' : ''), l.x, l.y, { a: l.a, bg: '#fffffff0', c: '#3b2430', s: 12, w: 700 });
   if ((homeV || all) && V.s > 1.05) for (const l of runLab) if (l.d <= (S.plan ? S.max : 4) && l.L * V.s > 40 && l.len * V.s > (V.s > 1.9 ? 90 : 900)) label(l.n, l.x, l.y, { a: l.a, c: COL[l.d], dy: -8, s: 12 });
   wake();
 }
@@ -158,7 +218,7 @@ const snow = (n, burst) => { if (!still) for (let i = 0; i < n; i++) flakes.push
 const wake = () => { if (!fraf) fraf = requestAnimationFrame(tickFx); };
 const sx = x => x * V.s + V.x, sy = y => y * V.s + V.y;
 function face(p, x, y, r, ring) {
-  let f = p.photo && faces.get(p.photo); if (p.photo && !f) { f = new Image(); f.onload = wake; f.src = p.photo; faces.set(p.photo, f); }
+  let f = p.photo && faces.get(p.photo); if (p.photo && !f) { f = new Image(); f.onload = wake; f.src = p.photo; if (faces.size > 80) faces.clear(); faces.set(p.photo, f); }
   fc.save(); fc.shadowColor = '#0006'; fc.shadowBlur = 6; fc.beginPath(); fc.arc(x, y, r + 3, 0, 7); fc.fillStyle = ring; fc.fill(); fc.restore();
   fc.save(); fc.beginPath(); fc.arc(x, y, r, 0, 7); fc.clip(); fc.fillStyle = '#5c6d79'; fc.fillRect(x - r, y - r, r * 2, r * 2);
   if (f && f.complete && f.naturalWidth) fc.drawImage(f, x - r, y - r, r * 2, r * 2); else { fc.fillStyle = '#fff'; fc.font = `750 ${r}px Overpass,sans-serif`; fc.textAlign = 'center'; fc.textBaseline = 'middle'; fc.fillText((p.name || '?')[0].toUpperCase(), x, y + 1); } fc.restore();
@@ -175,13 +235,16 @@ function tickFx(now) {
   }
   if (S.view === 'ski' && S.gps && S.track) { fc.lineWidth = 7; fc.strokeStyle = '#2f8f46'; fc.lineCap = fc.lineJoin = 'round'; fc.beginPath(); let on = false; for (const p of S.track) if (p.stage === S.stage && p.cum <= S.cum) { on ? fc.lineTo(sx(p.x), sy(p.y)) : fc.moveTo(sx(p.x), sy(p.y)); on = true; } fc.stroke(); }
   if (S.view === 'sim' && S.sim) { live = stepSim(dt) || live; const m = S.sim, p = E.posAt(m.tl, m.t); fc.lineWidth = 5; fc.strokeStyle = '#2f8f46'; fc.lineCap = fc.lineJoin = 'round'; fc.beginPath(); for (const g of m.tl) { if (g.t0 > m.t || !g.pts.length) continue; const lim = g.t1 <= m.t ? 1e9 : g.cum[g.cum.length - 1] * (m.t - g.t0) / (g.t1 - g.t0); fc.moveTo(sx(g.pts[0][0]), sy(g.pts[0][1])); g.pts.forEach((q, i) => { if (g.cum[i] <= lim) fc.lineTo(sx(q[0]), sy(q[1])); }); if (lim < 1e9) fc.lineTo(sx(p.x), sy(p.y)); } fc.stroke();
-    const w = p.seg.kind === 'run' && m.on && !still ? Math.sin(now / 160) * 4 : 0; face({ name: p.seg.kind === 'lift' ? 'Riding up' : p.seg.kind === 'run' ? 'Skiing' : p.seg.kind === 'wait' ? 'In line' : 'Break', photo: S.crew?.photo || 'icon.svg' }, sx(p.x) + w, sy(p.y), 15, '#f7a928'); }
+    const w = p.seg.kind === 'run' && m.on && !still ? Math.sin(now / 160) * 4 : 0; face({ name: p.seg.kind === 'lift' ? 'Riding up' : p.seg.kind === 'run' ? 'Skiing' : p.seg.kind === 'wait' ? 'In line' : 'Break', photo: birdURL(ctxSim(p.seg)) }, sx(p.x) + w, sy(p.y), 21, '#f7a928'); setBird(ctxSim(p.seg)); }
   for (const p of S.people) if (!p.me && p.pos) face(p, sx(p.pos[0]), sy(p.pos[1]), 16, p.ago < 60 ? '#2f8f46' : '#8b9ba6');
   if (S.gps) { const X = sx(S.gps.x), Y = sy(S.gps.y); if (!still) { live = true; const u = now / 1400 % 1; fc.beginPath(); fc.arc(X, Y, 10 + u * 22, 0, 7); fc.fillStyle = `rgba(31,102,193,${.35 * (1 - u)})`; fc.fill(); } fc.beginPath(); fc.arc(X, Y, 9, 0, 7); fc.fillStyle = '#1f66c1'; fc.fill(); fc.lineWidth = 3; fc.strokeStyle = '#fff'; fc.stroke(); }
+  if (S.view === 'plan' && S.plan && !S.shared && S.plan.edges.length) { const g = D.edges[S.plan.edges[S.plan.edges.length - 1]][E.G]; face({ name: 'You are here', photo: birdURL(ctxAt(S.plan)) }, sx(g[g.length - 2]), sy(g[g.length - 1]) + (still ? 0 : Math.sin(now / 420) * 2), 21, '#e2461f'); live = live || !still; }
+  if (S.view === 'ski' && S.plan) { const c = ctxSki(); setBird(c); if (S.gps) face({ name: 'You', photo: birdURL(c) }, sx(S.gps.x), sy(S.gps.y), 20, '#1f66c1'); }
   if (flakes.length) { live = true; for (const f of flakes) { f.y += f.v * dt; f.x += Math.sin(now / 900 + f.w) * 12 * dt; if (!f.burst && f.y > ch) { f.y = -4; f.x = Math.random() * cw; } fc.beginPath(); fc.arc(f.x, f.y, f.burst ? f.r * 1.5 : f.r, 0, 7); fc.fillStyle = f.c; fc.globalAlpha = .85; fc.fill(); } fc.globalAlpha = 1; flakes = flakes.filter(f => !f.burst || f.y < ch); }
   if (live && !document.hidden) wake();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { ft = performance.now(); redraw(); wake(); } });
+const short = n => n.replace(/ Express| 6 Express/, ''), hutXY = o => { const last = o.path[o.path.length - 1] ?? S.plan.edges[S.plan.edges.length - 1]; if (last === undefined) return null; const g = D.edges[last][E.G]; return [g[g.length - 2], g[g.length - 1]]; };
 const stageEdges = g => [...(g.lift ? g.lift.edges : []), ...g.items.flatMap(i => i.edges)];
 function follow(o) { // the rest of a run below the point where you join it
   const nm = D.edges[o.path[o.path.length - 1]][E.N], res = [], q = [D.edges[o.path[o.path.length - 1]][E.B]], seen = new Set(q);
@@ -191,7 +254,7 @@ function follow(o) { // the rest of a run below the point where you join it
 function hit(X, Y) {
   if (S.view !== 'plan' || S.shared) return null;
   const x = (X - V.x) / V.s, y = (Y - V.y) / V.s; let best = null, bd = 20 / V.s;
-  for (const o of S.opts) { if (S.tab === 'lift' && o.type === 'run') continue; const e = D.edges[o.path[o.path.length - 1]], g = e[E.G]; const lim = o.type === 'lift' ? 1 : 0;
+  for (const o of S.opts) { if (o.type === 'hut') { const m = hutXY(o); if (m) { const d = Math.hypot(x - m[0], y - m[1] - 14 / V.s); if (d < bd) { bd = d; best = o; } } continue; } if (o.via) continue; const e = D.edges[o.path[o.path.length - 1]], g = e[E.G]; const lim = o.type === 'lift' ? 1 : 0;
     for (let k = 2; k < g.length; k += 2) { const dx = g[k] - g[k - 2], dy = g[k + 1] - g[k - 1], u = Math.max(0, Math.min(1, ((x - g[k - 2]) * dx + (y - g[k - 1]) * dy) / (dx * dx + dy * dy || 1))), d = Math.hypot(x - g[k - 2] - dx * u, y - g[k - 1] - dy * u) + lim * 6 / V.s; if (d < bd) { bd = d; best = o; } } }
   return best;
 }
@@ -253,8 +316,9 @@ const endSess = () => store.set('sess', null);
 
 /* ---------- panel ---------- */
 function shell(back, body, foot) {
+  S.ctx = S.view === 'ski' ? ctxSki() : S.view === 'plan' ? ctxAt(S.plan) : S.view === 'sim' ? ctxSim(E.posAt(S.sim.tl, S.sim.t).seg) : { k: 'perch' }; S.bk = JSON.stringify(S.ctx);
   S.hover = null;
-  panel.replaceChildren(h('header', { class: 'top' }, h('img', { src: 'icon.svg', alt: '' }), h('b', {}, 'Whiskeyjack'), back), h('div', { class: 'scroll' }, body), foot ? h('div', { class: 'foot' }, foot) : '');
+  panel.replaceChildren(h('header', { class: 'top' }, logo(S.ctx), h('b', {}, 'Whiskeyjack'), back), h('div', { class: 'scroll' }, body), foot ? h('div', { class: 'foot' }, foot) : '');
   app.classList.toggle('ski', S.view === 'ski'); redraw();
 }
 function levels(cb) {
@@ -273,8 +337,18 @@ function preset(p) {
   }
   S.max = Math.max(S.max, p[2]); return q;
 }
-const bird = c => svg('<g class="bird"><path d="M12 40c4-15 14-23 26-22 6 .5 9 4 10 8l7 3-7 2c-1 10-9 17-20 17l-8 7-2-1 4-8c-4-1-7-3-10-6z" fill="#dfe6ea"/><path d="M24 20c5-3 13-4 18 0 3 2 5 4 6 6-7 1-13-1-24-6z" fill="#6d7f8c"/><path class="wing" d="M15 42c8 0 16-3 22-9 0 9-7 14-16 14z" fill="#8fa0ac"/><circle cx="43" cy="26" r="2.200" fill="#24313b"/><path d="M26 47v7M31 47v7" stroke="#e2461f" stroke-width="2"/><path d="M20 55h20" stroke="#24313b" stroke-width="2.500" stroke-linecap="round"/></g>', c || 'mascot', '8 10 50 48');
+const bird = (c, x) => svg(`<g class="bird">${birdArt(x)}</g>`, c || 'mascot', '4 2 56 58');
 const more5 = (items, n = 5) => { const ul = h('ul', { class: 'list' }, items.slice(0, n)); if (items.length <= n) return ul; const b = h('button', { class: 'lnk', onclick: () => { ul.append(...items.slice(n)); b.remove(); } }, `Show ${items.length - n} more`); return [ul, b]; };
+function liveBtn() { const L = S.live, seen = D.lifts.map((l, i) => i).filter(i => !partial(D.lifts[i][0]) && L?.li[i]), up = seen.filter(i => L.li[i].s === 'Open').length; return h('button', { class: 'opt livebtn', id: 'livebtn', onclick: viewLive }, h('i', { class: 'dot', style: `--c:${!L ? '#8b9ba6' : up ? CK.Open : CK.Scheduled}` }), h('span', { class: 'n' }, 'Lifts and runs right now', h('small', {}, !L ? 'Checking the mountain…' : up ? `${up} of ${seen.length} lifts open` : 'No lifts running at the moment'))); }
+function viewLive() {
+  Object.assign(S, { view: 'live', plan: null, opts: [], edit: null, sim: null }); const L = S.live, y = panel.querySelector('.scroll')?.scrollTop || 0, keep = panel.querySelector('.board');
+  const row = i => { const q = liftSt(i); return h('li', { class: 'lv' }, liftIcon(i), h('span', { class: 'n' }, D.lifts[i][0], q.open ? h('small', {}, `${E.clock(mins(q.open))} to ${E.clock(mins(q.close))}`) : null), badge(q)); };
+  const list = m => h('ul', { class: 'list' }, D.lifts.map((l, i) => i).filter(i => !partial(D.lifts[i][0]) && E.mtn(i) === m).sort((a, b) => (L.li[a] ? 0 : 1) - (L.li[b] ? 0 : 1)).map(row));
+  const open = L ? L.all.filter(x => x[1]) : [], inp = h('input', { placeholder: 'Find a run', 'aria-label': 'Find a run', oninput: () => paint() }), box = h('ul', { class: 'list' });
+  const paint = () => { const f = inp.value.trim().toLowerCase(); box.replaceChildren(...L.all.filter(x => !f || x[0].toLowerCase().includes(f)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, f ? 40 : 12).map(x => h('li', { class: 'lv' }, h('span', { class: 'n' }, x[0]), x[2] && x[1] ? h('span', { class: 'bdg', style: `--c:${CK.Scheduled}` }, 'Groomed') : null, h('span', { class: 'bdg', style: `--c:${x[1] ? CK.Open : CK.Closed}` }, x[1] ? 'Open' : 'Closed')))); }; if (L) paint();
+  shell(h('button', { onclick: viewHome }, 'Home'), [h('div', { class: 'board' }), h('h1', {}, 'On the mountain now'), !L ? h('p', {}, 'Live info isn’t loading at the moment. It’ll show up here as soon as it’s back.') : [h('p', { class: 'mut' }, `Updated ${Math.max(0, Math.round((Date.now() - L.at) / 6e4)) || 'less than 1'} min ago from the `, h('a', { href: 'https://www.whistlerblackcomb.com/the-mountain/mountain-conditions/terrain-and-lift-status.aspx', target: '_blank', rel: 'noopener' }, 'resort’s status page'), '. Wait times show once a lift is running.'), h('h2', {}, 'Whistler'), list('W'), h('h2', {}, 'Blackcomb'), list('B'), h('h2', {}, `Runs: ${open.length} of ${L.all.length} open, ${open.filter(x => x[2]).length} groomed`), inp, h('div', { style: 'height:8px' }), box]]);
+  if (keep) panel.querySelector('.scroll').scrollTop = y; else home();
+}
 function viewHome() {
   Object.assign(S, { view: 'home', plan: null, opts: [], shared: false, edit: null, hist: [], sim: null }); if (location.hash) history.replaceState(null, '', location.pathname);
   if (!flakes.length) snow(45);
@@ -284,6 +358,7 @@ function viewHome() {
     h('div', { class: 'hello' }, bird(), h('div', { class: 'say' }, h('h1', {}, mine.length ? 'Welcome back! Where to today?' : "Hey! Let's plan a great ski day."))),
     h('form', { class: 'code', onsubmit: e => { e.preventDefault(); openCode(inp.value); } }, inp, h('button', { class: 'btn pri' }, 'Open')),
     mine.length ? [h('h2', {}, 'Your plans'), more5(mine.map(p => h('li', { class: 'mine' }, h('button', { class: 'opt', onclick: () => open(p) }, h('span', { class: 'n' }, p.title || 'Untitled day', h('small', {}, line(p))), p.code ? h('span', { class: 'tag' }, nice(p.code)) : null), h('button', { class: 'del', 'aria-label': 'Delete ' + (p.title || 'untitled day'), onclick: () => delPlan(p) }, svg('<path d="M3 5.500h14M8 5V3h4v2M5 5.500l1 12h8l1-12M8.500 8.500v6M11.500 8.500v6" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/>', 'sym')))), 4)] : null,
+    liveBtn(),
     h('h2', {}, 'Start a new day at'),
     h('div', { class: 'grid2' }, D.starts.map(s => h('button', { class: 'opt', onclick: () => open(blank(s[1])) }, h('span', { class: 'n' }, s[0])))),
     h('h2', {}, 'Or borrow one of ours'),
@@ -302,11 +377,12 @@ function near() { const e = S.opts.filter(o => o.type === 'lift').flatMap(o => o
 
 const snap = () => { S.hist.push(JSON.stringify([S.plan.edges, S.plan.breaks])); if (S.hist.length > 60) S.hist.shift(); };
 function choose(o) {
+  if (o.type === 'hut') { snap(); const p = S.plan; p.edges.push(...o.path); const lunch = E.stats(p).end; p.breaks.push({ at: p.edges.length, min: o.min || 30, name: (lunch > 675 && lunch < 840 ? 'Lunch at ' : 'Break at ') + o.name }); save(); viewPlan(); if (o.path.length) flyTo(bounds(o.path)); return toast(`Break added at ${o.name}`); }
   snap(); const n = S.plan.edges.length, ed = S.edit, tgt = o.path[o.path.length - 1];
   if (ed && ed.tail.length && o.type === 'lift' && !o.home && tgt === ed.tail[0]) { S.plan.edges.push(...o.path.slice(0, -1)); return rejoin(); }
   S.plan.edges.push(...(o.home ? o.path.slice(0, -1) : o.path)); save(); viewPlan();
   if (o.home) { flyTo(bounds(S.plan.edges)); return toast('Nice! Your day ends at ' + o.home); }
-  const e = S.tab === 'run' ? S.opts.flatMap(x => x.type === 'run' ? x.path.slice(-1) : []) : [], st = E.stages(S.plan), last = o.type === 'lift' ? stageEdges(st[st.length - 1]) : S.plan.edges.slice(n);
+  const e = S.opts.flatMap(x => x.type === 'run' && !x.via && x.dist < 900 ? x.path.slice(-1) : []), st = E.stages(S.plan), last = o.type === 'lift' ? stageEdges(st[st.length - 1]) : S.plan.edges.slice(n);
   flyTo(bounds(e.length ? e.concat(o.type === 'lift' ? [] : last) : last), 60);
 }
 function rejoin() { const ed = S.edit, at0 = S.plan.edges.length; S.plan.edges.push(...ed.tail); S.plan.breaks.push(...ed.brk.map(b => ({ ...b, at: b.at + at0 }))); S.edit = null; S.hist = [ed.orig]; save(); viewPlan(); flyTo(bounds(S.plan.edges)); toast('Lap updated. The rest of your day is unchanged.'); }
@@ -333,46 +409,58 @@ function lap(i, act) {
   }
 }
 const mix = by => { const t = by[1] + by[2] + by[3] + by[4]; return t ? h('span', { class: 'mix', role: 'img', 'aria-label': [1, 2, 3, 4].filter(d => by[d] / t > .02).map(d => `${Math.round(by[d] / t * 100)}% ${LV[d].toLowerCase()}`).join(', ') }, [1, 2, 3, 4].map(d => by[d] ? h('i', { style: `flex:${by[d]};background:${COL[d]}` }) : null)) : null; };
-const wayBtn = o => { const f = E.info(o.path), el = optBtn(o), b = el.firstChild; const far = f.len > 260; b.replaceChildren(far ? sym(f.hard || 1) : liftIcon(o.li), h('span', { class: 'n' }, o.home ? 'Ski out to ' + o.home : o.name, h('small', {}, far ? f.names.slice(0, 3).join(', ') + (f.names.length > 3 ? ' and more' : '') : 'Right here'), far ? mix(f.by) : null), h('span', { class: 'far' }, far ? h('span', {}, dist(f.len), h('br'), Math.max(1, Math.round(f.min)) + ' min') : `${D.lifts[o.li][2]} min ride`)); return el; };
-const optBtn = o => { const b = h('button', { class: 'opt', onclick: () => choose(o), onpointerenter: e => { if (e.pointerType === 'mouse') { S.hover = o; redraw(); } }, onpointerleave: () => { S.hover = null; redraw(); }, onfocus: e => { if (e.target.matches(':focus-visible')) { S.hover = o; redraw(); } }, onblur: () => { S.hover = null; redraw(); } }, o.type === 'lift' ? liftIcon(o.li) : sym(o.d), h('span', { class: 'n' }, o.home ? 'Ski out to ' + o.home : o.name, o.type === 'lift' && !o.home ? h('small', {}, `${D.lifts[o.li][2]} min ride`) : null), h('span', { class: 'far' }, o.dist < 25 ? 'here' : dist(o.dist))); o.el = b; return h('li', {}, b); };
+const CUP = '<path d="M4 6h10v5a4 4 0 01-4 4H8a4 4 0 01-4-4zM14 7h2a2 2 0 010 4h-2M7 1v3M11 1v3" fill="none" stroke="#a86400" stroke-width="1.800"/>';
+const shutRuns = path => liveOn(S.plan) ? [...new Set(path.map(i => D.edges[i]).filter(e => e[E.T] === E.RUN && e[E.N] && e[E.LEN] > 40 && runSt(e[E.N]) === 'Closed').map(e => D.names[e[E.N]]))] : [];
+const shutOn = path => { const x = shutRuns(path); return x.length ? h('span', { class: 'bdg', style: `--c:${CK.Closed}` }, x.slice(0, 2).join(' and ') + ' closed') : null; };
+const wayBtn = o => { const f = E.info(o.path), el = optBtn(o), b = el.firstChild; const far = f.len > 260; b.replaceChildren(far ? sym(f.hard || 1) : liftIcon(o.li), h('span', { class: 'n' }, o.home ? 'Ski out to ' + o.home : o.name, h('small', {}, far ? f.names.slice(0, 3).join(', ') + (f.names.length > 3 ? ' and more' : '') : 'Right here'), o.home || !liveOn(S.plan) ? null : badge(liftSt(o.li)), shutOn(o.path), far ? mix(f.by) : null), h('span', { class: 'far' }, far ? h('span', {}, dist(f.len), h('br'), Math.max(1, Math.round(f.min)) + ' min') : `${D.lifts[o.li][2]} min ride`)); return el; };
+const optBtn = o => { const b = h('button', { class: 'opt', onclick: () => choose(o), onpointerenter: e => { if (e.pointerType === 'mouse') { S.hover = o; redraw(); } }, onpointerleave: () => { S.hover = null; redraw(); }, onfocus: e => { if (e.target.matches(':focus-visible')) { S.hover = o; redraw(); } }, onblur: () => { S.hover = null; redraw(); } }, o.type === 'lift' ? liftIcon(o.li) : o.type === 'hut' ? svg(CUP, 'sym') : sym(o.d), h('span', { class: 'n' }, o.home ? 'Ski out to ' + o.home : o.name, o.via ? h('em', {}, ' via ' + o.via) : null, o.type === 'hut' ? h('small', {}, o.on ? 'On ' + o.on : 'Right by the lift') : null, o.type === 'run' && liveOn(S.plan) ? runBadge(o.ni) : null, o.type === 'lift' && !o.home ? h('small', {}, `${D.lifts[o.li][2]} min ride`) : null, o.type === 'lift' && !o.home && liveOn(S.plan) ? badge(liftSt(o.li)) : null), h('span', { class: 'far' }, o.dist < 25 ? 'here' : dist(o.dist))); o.el = b; return h('li', {}, b); };
 function legs(p, edit) {
   const li = [], st = E.stages(p);
   st.forEach((g, n) => {
-    if (g.lift) li.push(h('li', { class: 'lift' }, h('span', { class: 'tm' }, E.clock(g.t0)), liftIcon(g.lift.li), h('span', { class: 'nm' }, g.lift.name, h('small', {}, `${g.lift.min} min ride`)),
+    if (g.lift) li.push(h('li', { class: 'lift' }, h('span', { class: 'tm' }, E.clock(g.t0)), liftIcon(g.lift.li), h('span', { class: 'nm' }, g.lift.name, h('small', {}, `${g.lift.min} min ride, ${g.wait < 1 ? 'no line' : Math.round(g.wait) + ' min in line'}`), liveOn(p) && !['Open', ''].includes(liftSt(g.lift.li).s) ? badge(liftSt(g.lift.li)) : null),
       edit ? h('button', { class: 'edit', 'aria-expanded': 'false', 'aria-label': 'Edit the lap on ' + g.lift.name, onclick: e => { const x = e.target.closest('li').nextElementSibling; panel.querySelectorAll('.chips').forEach(c => { if (c !== x) { c.hidden = true; c.previousElementSibling.querySelector('.edit').setAttribute('aria-expanded', 'false'); } }); x.hidden = !x.hidden; e.target.setAttribute('aria-expanded', String(!x.hidden)); } }, 'Edit') : null));
     if (g.lift && edit) li.push(h('li', { class: 'chips', hidden: '' }, [['Change runs', 'change'], st[n + 1] && ['Easiest way', 'easy'], ['Lap it again', 'again'], st[n + 1] && ['End day here', 'end'], ['Remove', 'remove']].filter(Boolean).map(([t, a]) => h('button', { onclick: () => lap(n, a) }, t))));
-    for (const i of g.items) li.push(i.kind === 'break' ? h('li', {}, h('span', { class: 'tm' }, E.clock(i.t0)), svg('<path d="M4 6h10v5a4 4 0 01-4 4H8a4 4 0 01-4-4zM14 7h2a2 2 0 010 4h-2M7 1v3M11 1v3" fill="none" stroke="#5c6d79" stroke-width="1.800"/>', 'sym'), h('span', { class: 'nm' }, i.brk.name, h('small', {}, i.brk.min + ' min')), edit ? h('button', { class: 'edit', onclick: () => { snap(); p.breaks.splice(p.breaks.indexOf(i.brk), 1); save(); viewPlan(); } }, 'Remove') : null) : h('li', {}, h('span', { class: 'tm' }), sym(i.nm ? i.d : 0), h('span', { class: 'nm' }, i.name || 'Short connector', h('small', {}, dist(i.len)))));
+    for (const i of g.items) li.push(i.kind === 'break' ? h('li', {}, h('span', { class: 'tm' }, E.clock(i.t0)), svg('<path d="M4 6h10v5a4 4 0 01-4 4H8a4 4 0 01-4-4zM14 7h2a2 2 0 010 4h-2M7 1v3M11 1v3" fill="none" stroke="#5c6d79" stroke-width="1.800"/>', 'sym'), h('span', { class: 'nm' }, i.brk.name, h('small', {}, i.brk.min + ' min')), edit ? h('button', { class: 'edit', onclick: () => { snap(); p.breaks.splice(p.breaks.indexOf(i.brk), 1); save(); viewPlan(); } }, 'Remove') : null) : h('li', {}, h('span', { class: 'tm' }), sym(i.nm ? i.d : 0), h('span', { class: 'nm' }, i.name || 'Short connector', h('small', {}, dist(i.len)), i.nm && liveOn(p) ? runBadge(i.nm) : null)));
   });
   return h('ul', { class: 'legs' }, li);
 }
 // Season hours 2026/27: most lifts close 3:30 pm to Jan 15, then 4 pm
 function late(p) {
-  const early = !p.date || p.date <= '2027-01-15', close = early ? 930 : 960, g = E.stages(p).find(g => g.lift && g.t0 > close);
-  return g ? h('div', { class: 'warn' }, `You'd reach ${g.lift.name} around ${E.clock(g.t0)}. Most lifts close at ${early ? '3:30 pm until January 15' : '4 pm'}, and some close earlier, so shorten the day or start sooner.`) : null;
+  const early = !p.date || p.date <= '2027-01-15', st = E.stages(p), on = liveOn(p), shut = [...new Set([...(on ? st.filter(g => g.lift && ['Closed', 'On hold'].includes(liftSt(g.lift.li).s)).map(g => g.lift.name) : []), ...shutRuns(p.edges)])];
+  const cl = g => (on && mins(S.live.li[g.lift.li]?.close)) || (early ? 930 : 960), g = st.find(g => g.lift && g.t0 > cl(g));
+  return [shut.length ? h('div', { class: 'warn' }, h('b', {}, 'Closed right now: '), shut.slice(0, 5).join(', ') + (shut.length > 5 ? ` and ${shut.length - 5} more` : '') + '. Tap Edit on that lap to go another way.') : null,
+    g ? h('div', { class: 'warn' }, `You'd reach ${g.lift.name} around ${E.clock(g.t0)}, but it closes at ${E.clock(cl(g))}. Shorten the day or start sooner.`) : null];
 }
 function viewPlan() {
   const p = S.plan; S.view = 'plan';
-  const o = E.options(p, S.max), far = E.routes(p, S.max, S.easy), n = p.edges.length, last = E.steps(p).filter(s => s.kind !== 'break').pop(), ed = S.edit;
+  conditions(p); const o = E.options(p, S.max), x = E.explore(p, S.max, S.easy), far = x.lifts, n = p.edges.length, last = E.steps(p).filter(s => s.kind !== 'break').pop(), ed = S.edit;
   const isDl = l => l.name.startsWith('Download'), same = l => last && last.kind === 'lift' && l.li === last.li, pref = l => /\(to /.test(l.name) ? 1 : 0;
-  const down = o.lifts.filter(l => isDl(l) && !(same(l) && isDl(last))), lifts = far.filter(l => !isDl(l) && !(same(l) && l.path.length < 4) && !(partial(l.name) && l.dist > 700)).sort((a, b) => a.dist - b.dist || pref(a) - pref(b)), runs = o.runs.sort((a, b) => a.dist - b.dist), runLifts = o.lifts.filter(l => !isDl(l) && !same(l));
+  const bad = l => liveOn(p) && ['Closed', 'On hold'].includes(liftSt(l.li).s) ? 1 : 0, minor = r => /Access|Connector|Exit|Terrain Park|Carpet|Kids/.test(r.name) || lenOf(r.ni) < 280 ? 1 : 0, shutR = r => liveOn(p) && runSt(r.ni) === 'Closed' ? 1 : 0;
+  const down = o.lifts.filter(l => isDl(l) && !(same(l) && isDl(last))), lifts = far.filter(l => !isDl(l) && !(same(l) && l.path.length < 4) && !(partial(l.name) && l.dist > 700)).sort((a, b) => bad(a) - bad(b) || a.dist - b.dist || pref(a) - pref(b));
+  const direct = new Set(o.runs.map(r => r.ni)), rank = a => a.map(r => [r, minor(r) * 3 + shutR(r) * 4]).sort((a, b) => a[1] - b[1] || a[0].dist - b[0].dist), A = rank(o.runs), B = rank(x.via.filter(r => !direct.has(r.ni) && !minor(r) && lenOf(r.ni) > 340));
+  const good = l => l.filter(r => !r[1]), rest = l => l.filter(r => r[1]), g1 = good(A), g2 = good(B), runs = [...g1.slice(0, 4), ...g2.slice(0, 4), ...g1.slice(4), ...g2.slice(4), ...rest(A), ...rest(B)].map(r => r[0]);
+  const huts = n ? x.huts.filter(q => q.dist < 5200 && !p.breaks.some(b => b.at === n)).sort((a, b) => a.dist - b.dist).slice(0, 3) : [];
   const homes = n && !ed ? D.starts.slice(0, 3).map(s => { const f = far.find(l => D.edges[l.path[l.path.length - 1]][E.A] === s[1]); return f && f.path.length > 1 && { ...f, home: s[0] }; }).filter(Boolean) : [];
-  if (!n) S.tab = 'lift'; S.opts = S.tab === 'lift' ? lifts.slice(0, 8) : [...runLifts, ...runs];
+  const auto = S.tab === 'auto'; S.opts = auto ? [] : n ? [...runs.slice(0, 9), ...lifts.slice(0, 5), ...huts] : lifts.slice(0, 8);
   const field = (l, el) => h('label', {}, l, el), set = (k, f = x => x) => e => { p[k] = f(e.target.value); if (k === 'by') store.set('by', p.by); save(); if (k === 'date' || k === 'time' || k === 'pace' || k === 'wait') S.sim = null; if (k !== 'title' && k !== 'by' && k !== 'note') refresh(); };
-  const itin = h('div'); const refresh = () => { const s = E.stats(p); itin.replaceChildren(...[h('p', { class: 'sum' }, h('b', {}, `${s.lifts} lift${s.lifts === 1 ? '' : 's'}`), `, ${Math.round(s.drop).toLocaleString()} m down, ${s.km.toFixed(1)} km. Done around `, h('b', {}, E.clock(s.end)), '.'), late(p), h('div', { class: 'acts', style: 'margin:4px 0 12px' }, h('button', { class: 'btn', onclick: startSim }, 'Simulate the day'), h('button', { class: 'btn', onclick: () => { const c = JSON.parse(JSON.stringify(p)); delete c.code; delete c.key; c.id = Date.now().toString(36); c.title = (c.title || 'My day') + ' copy'; open(c); toast('Made a copy to play with'); } }, 'Duplicate')), legs(p, !ed)].filter(Boolean)); };
+  const itin = h('div'); const refresh = () => { const s = E.stats(p); itin.replaceChildren(...[h('p', { class: 'sum' }, h('b', {}, `${s.lifts} lift${s.lifts === 1 ? '' : 's'}`), `, ${Math.round(s.drop).toLocaleString()} m down, ${s.km.toFixed(1)} km. Done around `, h('b', {}, E.clock(s.end)), '.'), ...late(p), h('div', { class: 'acts', style: 'margin:4px 0 12px' }, h('button', { class: 'btn', onclick: startSim }, 'Simulate the day'), h('button', { class: 'btn', onclick: () => { const c = JSON.parse(JSON.stringify(p)); delete c.code; delete c.key; c.id = Date.now().toString(36); c.title = (c.title || 'My day') + ' copy'; open(c); toast('Made a copy to play with'); } }, 'Duplicate')), legs(p, !ed)].filter(Boolean)); };
   if (n) refresh();
-  const hut = last && last.kind === 'lift' && HUTS[last.name], brk = p.breaks.some(b => b.at === n);
+  const brk = p.breaks.find(b => b.at === n);
   const title = !n ? 'Pick your first lift' : !last || last.kind === 'lift' ? `Top of ${last.name.replace(/^Download: /, '')}`.replace(/^Top of PEAK 2 PEAK to (.*)/, 'PEAK 2 PEAK, $1 side') : `On ${D.names[E.followOf(p)] || last.name || 'the way'}`;
   const dl = last && last.kind === 'lift' && last.name.startsWith('Download');
   shell(h('button', { onclick: viewHome }, 'My plans'), [
     ed ? h('div', { class: 'warn' }, h('b', {}, ed.to ? `Changing the way to ${ed.to}` : 'Changing the end of your day'), h('div', { class: 'acts', style: 'margin-top:8px' }, h('button', { class: 'btn', onclick: () => { [p.edges, p.breaks] = JSON.parse(ed.orig); S.edit = null; S.hist = []; viewPlan(); flyTo(bounds(p.edges)); } }, 'Cancel'), h('button', { class: 'btn', onclick: () => { if (!ed.tail.length) { S.edit = null; save(); return viewPlan(); } const m = E.connect(p.start, p.edges, ed.tail[0], S.max, S.easy); if (!m) return toast(`No way to ${ed.to} from here`); p.edges.push(...m); rejoin(); } }, ed.to ? 'Finish it for me' : 'Done'))) : null,
-    h('h1', {}, dl ? 'Bottom of ' + last.name.slice(10) : !n ? 'Which lift first?' : title), h('p', { class: 'mut' }, n ? 'Where to next?' : 'Tap one here or on the map.'),
-    n ? h('div', { class: 'seg', role: 'group', 'aria-label': 'How to choose' }, [['lift', 'Go to a lift'], ['run', 'Pick runs myself']].map(([k, t]) => h('button', { 'aria-pressed': String(S.tab === k), onclick: () => { S.tab = k; store.set('tab', k); viewPlan(); } }, t))) : null,
-    n ? levels(viewPlan) : null,
-    S.tab === 'lift' ? [n ? h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: S.easy ? '' : null, onchange: e => { S.easy = e.target.checked; store.set('easy', S.easy); viewPlan(); } }), 'Find the easiest way down') : null, more5(lifts.map(n ? wayBtn : optBtn))] : [runLifts.length ? h('ul', { class: 'list', style: 'margin-bottom:8px' }, runLifts.map(optBtn)) : null, more5(runs.map(optBtn), 6)],
-    (S.tab === 'lift' ? !lifts.length : !runLifts.length && !runs.length) && !dl ? h('div', { class: 'warn' }, `There's no ${LV[S.max].toLowerCase()} way down from here. Pick a harder level above, or undo.`) : null,
-    down.length ? h('details', {}, h('summary', {}, 'Ride a gondola down'), h('ul', { class: 'list' }, down.map(optBtn))) : null,
-    homes.length ? h('details', {}, h('summary', {}, 'End the day'), h('ul', { class: 'list' }, homes.map(wayBtn))) : null,
-    n && !brk ? h('details', {}, h('summary', {}, 'Add a break'), breakForm(hut)) : null,
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'How to plan' }, [['my', 'My Plan'], ['auto', 'Autoplan']].map(([k, t]) => h('button', { 'aria-pressed': String(S.tab === k), onclick: () => { S.tab = k; viewPlan(); } }, t))),
+    auto ? autoForm(n, ed) : [
+      h('h1', {}, brk ? brk.name : dl ? 'Bottom of ' + last.name.slice(10) : !n ? 'Which lift first?' : title), n ? null : h('p', { class: 'mut' }, 'Tap one here or on the map.'),
+      n ? levels(viewPlan) : null,
+      n && runs.length ? [h('h2', {}, 'Runs from here'), more5(runs.map(optBtn), 8)] : null,
+      n && lifts.length ? [h('h2', {}, 'Or choose your next lift'), h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: S.easy ? '' : null, onchange: e => { S.easy = e.target.checked; store.set('easy', S.easy); viewPlan(); } }), 'Find the easiest way down'), more5(lifts.map(wayBtn), 4)] : more5(lifts.map(optBtn), 6),
+      huts.length ? [h('h2', {}, 'Stop for a break'), h('ul', { class: 'list' }, huts.map(optBtn))] : null,
+      n && !lifts.length && !runs.length && !dl ? h('div', { class: 'warn' }, `There's no ${LV[S.max].toLowerCase()} way down from here. Pick a harder level above, or undo.`) : null,
+      down.length ? h('details', {}, h('summary', {}, 'Ride a gondola down'), h('ul', { class: 'list' }, down.map(optBtn))) : null,
+      homes.length ? h('details', {}, h('summary', {}, 'End the day'), h('ul', { class: 'list' }, homes.map(wayBtn))) : null,
+      n && !brk ? h('details', {}, h('summary', {}, 'Take a break right here'), breakForm()) : null],
     n ? h('section', { class: 'day' }, h('h2', {}, ed ? 'So far' : 'Your day'), itin) : null,
     h('details', {}, h('summary', {}, 'Day settings'),
       field('Plan name', h('input', { value: p.title, maxlength: 60, placeholder: 'Boxing Day with the crew', oninput: set('title') })),
@@ -381,8 +469,24 @@ function viewPlan() {
       n ? h('button', { class: 'btn', onclick: () => delPlan(p) }, 'Delete plan') : null),
   ], [n || S.hist.length ? h('button', { class: 'btn', onclick: undo }, 'Undo') : null, n && !ed ? h('button', { class: 'btn', id: 'skiit', onclick: startSki }, 'Ski it') : null, h('button', { class: 'btn pri', id: 'share', disabled: n && !ed ? null : '', onclick: publish }, p.code ? 'Code: ' + nice(p.code) : 'Get a code')]);
 }
-function breakForm(hut) {
-  const nm = h('input', { value: hut ? 'Lunch at ' + hut : 'Lunch', maxlength: 60 }), mn = h('input', { type: 'number', min: 5, max: 240, value: 45 });
+const lens = {}; D.edges.forEach(e => { if (e[E.T] === E.RUN) lens[e[E.N]] = (lens[e[E.N]] || 0) + e[E.LEN]; }); const lenOf = i => lens[i] || 0;
+function autoForm(n, ed) {
+  const a = S.auto, p = S.plan, put = (k, v) => { a[k] = v; store.set('auto', a); };
+  const go = () => {
+    const before = JSON.stringify([p.edges, p.breaks]), base = S.autoBase && S.autoBase.id === p.id && S.autoBase.out === before ? S.autoBase.from : before; [p.edges, p.breaks] = JSON.parse(base); conditions(p);
+    const end = E.toMin(a.end), q = E.autoplan(p, { max: S.max, easy: S.easy, end, area: a.area, lunch: a.lunch, open: canRide(p) });
+    if (!q.added) { [p.edges, p.breaks] = JSON.parse(before); return toast(E.stats(p).end > end - 25 ? 'There’s not enough time left. Pick a later finish.' : 'No lifts are open for that. Try another mountain, level or start time.', 4200); }
+    S.hist.push(before); S.autoBase = { id: p.id, from: base, out: JSON.stringify([p.edges, p.breaks]) }; save(); viewPlan(); flyTo(bounds(p.edges)); snow(60, true); wake(); toast(q.home ? `${q.added} lifts, finishing at ${q.home}${q.shut ? '. The run out is closed, so check signs' : ''}` : `${q.added} lifts added`, 4000);
+  };
+  const again = S.autoBase && S.autoBase.id === p.id && S.autoBase.out === JSON.stringify([p.edges, p.breaks]);
+  return [h('h1', {}, again ? 'Here’s your day!' : n ? 'I’ll plan the rest' : 'I’ll plan it for you'), h('p', { class: 'mut' }, liveOn(p) ? 'Uses what’s open and how long the lines are right now.' : 'Uses the usual lift hours for that day.'), levels(viewPlan),
+    h('h2', {}, 'Where'), h('div', { class: 'seg', role: 'group', 'aria-label': 'Where' }, [['W', 'Whistler'], ['B', 'Blackcomb'], ['both', 'Both']].map(([k, t]) => h('button', { 'aria-pressed': String(a.area === k), onclick: () => { put('area', k); viewPlan(); } }, t))),
+    h('div', { class: 'row' }, h('label', {}, 'Start', h('input', { type: 'time', value: p.time, onchange: e => { p.time = e.target.value || '09:00'; save(); viewPlan(); } })), h('label', {}, 'Finish by', h('input', { type: 'time', value: a.end, onchange: e => put('end', e.target.value || '15:00') }))),
+    h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: a.lunch ? '' : null, onchange: e => put('lunch', e.target.checked) }), 'Stop for lunch'), h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: S.easy ? '' : null, onchange: e => { S.easy = e.target.checked; store.set('easy', S.easy); } }), 'Stick to the easiest ways down'),
+    h('button', { class: 'btn pri wide', disabled: ed ? '' : null, onclick: go }, again ? 'Try a different day' : n ? 'Plan the rest of my day' : 'Plan my day')];
+}
+function breakForm() {
+  const nm = h('input', { value: 'Break', maxlength: 60 }), mn = h('input', { type: 'number', min: 5, max: 240, value: 45 });
   return [h('div', { class: 'row' }, h('label', { style: 'flex:2' }, 'What', nm), h('label', {}, 'Minutes', mn)), h('button', { class: 'btn', onclick: () => { snap(); S.plan.breaks.push({ at: S.plan.edges.length, min: Math.min(240, Math.max(5, +mn.value || 45)), name: nm.value.trim() || 'Break' }); save(); viewPlan(); } }, 'Add break')];
 }
 function ask(t, m, y, fn) { dlg.replaceChildren(h('h1', {}, t), h('p', {}, m), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => dlg.close() }, 'Keep it'), h('button', { class: 'btn pri', onclick: () => { dlg.close(); fn(); } }, y))); dlg.showModal(); }
@@ -398,9 +502,9 @@ function publish() {
   dlg.showModal();
 }
 function viewShared() {
-  const p = S.plan, s = E.stats(p); S.view = 'plan'; S.opts = [];
+  const p = S.plan; conditions(p); const s = E.stats(p); S.view = 'plan'; S.opts = [];
   shell(h('button', { onclick: viewHome }, 'Plan my own'), [h('h1', {}, p.title || 'A day at Whistler Blackcomb'), h('p', { class: 'mut' }, [p.by && 'By ' + p.by, p.date && day(p.date)].filter(Boolean).join(', ')), p.note ? h('p', {}, p.note) : null,
-    h('p', { class: 'sum' }, h('b', {}, `${s.lifts} lift${s.lifts === 1 ? '' : 's'}`), `, ${Math.round(s.drop).toLocaleString()} m down, ${s.km.toFixed(1)} km. Done around `, h('b', {}, E.clock(s.end)), '.'), late(p), h('div', { class: 'acts', style: 'margin:4px 0 12px' }, h('button', { class: 'btn', onclick: startSim }, 'Simulate the day')), legs(p)],
+    h('p', { class: 'sum' }, h('b', {}, `${s.lifts} lift${s.lifts === 1 ? '' : 's'}`), `, ${Math.round(s.drop).toLocaleString()} m down, ${s.km.toFixed(1)} km. Done around `, h('b', {}, E.clock(s.end)), '.'), ...late(p), h('div', { class: 'acts', style: 'margin:4px 0 12px' }, h('button', { class: 'btn', onclick: startSim }, 'Simulate the day')), legs(p)],
     [h('button', { class: 'btn', onclick: () => { const c = JSON.parse(JSON.stringify(p)); delete c.code; delete c.key; c.id = Date.now().toString(36); S.max = Math.max(S.max, ...E.steps(p).map(x => x.d || 0)); history.replaceState(null, '', location.pathname); open(c); toast('Copied to your plans'); } }, 'Edit a copy'), h('button', { class: 'btn pri', disabled: p.edges.length ? null : '', onclick: startSki }, 'Ski this plan')]);
 }
 
@@ -412,32 +516,33 @@ function startSki(resume) {
 }
 function focusStage() { flyTo(bounds(stageEdges(E.stages(S.plan)[S.stage])), 55, 900); }
 function viewSki() {
-  const st = E.stages(S.plan), g = st[S.stage], N = st.length; sess();
+  conditions(S.plan); const st = E.stages(S.plan), g = st[S.stage], N = st.length; sess();
   const go = (i, fx) => { S.stage = i; S.cum = span(i)[0]; if (fx) rideFx(st[i].lift); viewSki(); };
   const leave = () => { endSess(); S.view = 'plan'; S.shared ? viewShared() : viewPlan(); flyTo(bounds(S.plan.edges)); };
   shell(h('button', { onclick: leave }, 'Exit'), [
     h('div', { class: 'bar', role: 'img', 'aria-label': `Lift ${S.stage + 1} of ${N}` }, st.map((_, i) => h('i', { class: i < S.stage ? 'd' : i === S.stage ? 'c' : '' }))),
-    g.lift ? h('div', { class: 'ride' }, svg(D.lifts[g.lift.li][1] === 'gondola' ? GOND : CHAIR, '', '0 0 32 30'), h('div', {}, h('b', {}, g.lift.name), h('small', {}, `${g.lift.min} min ride, around ${E.clock(g.t0)}`))) : null,
+    g.lift ? h('div', { class: 'ride' }, svg(D.lifts[g.lift.li][1] === 'gondola' ? GOND : CHAIR, '', '0 0 32 30'), h('div', {}, h('b', {}, g.lift.name), h('small', {}, `${g.lift.min} min ride, around ${E.clock(g.t0)}`)), liveOn(S.plan) ? badge(liftSt(g.lift.li)) : null) : null,
     g.items.length ? h('p', { class: 'now' }, g.lift ? 'Then ski' : 'Ski') : null,
-    h('ol', { class: 'big' }, g.items.map(i => i.kind === 'break' ? h('li', {}, sym(0), h('div', {}, h('b', {}, i.brk.name), h('small', {}, i.brk.min + ' min'))) : h('li', {}, sym(i.nm ? i.d : 0), h('div', {}, h('b', {}, i.name || (g.next ? 'Cross to ' + g.next.name : 'Short connector')), h('small', {}, (i.nm ? LV[i.d] + ', ' : '') + dist(i.len)))))),
+    h('ol', { class: 'big' }, g.items.map(i => i.kind === 'break' ? h('li', {}, sym(0), h('div', {}, h('b', {}, i.brk.name), h('small', {}, i.brk.min + ' min'))) : h('li', {}, sym(i.nm ? i.d : 0), h('div', {}, h('b', {}, i.name || (g.next ? 'Cross to ' + g.next.name : 'Short connector')), h('small', {}, (i.nm ? LV[i.d] + ', ' : '') + dist(i.len)), i.nm && liveOn(S.plan) ? runBadge(i.nm) : null)))),
     h('div', { id: 'prog' }), watch == null ? h('button', { class: 'lnk', onclick: () => { startGps(); viewSki(); } }, 'Track my progress with location') : null,
     !g.items.length && g.next ? h('p', { class: 'now' }, 'The next lift is right there.') : null,
     h('p', { class: 'mut', style: 'margin-top:14px' }, 'Check signs and lift status on the hill. Closures and conditions change through the day.')],
   [S.stage ? h('button', { class: 'btn', onclick: () => go(S.stage - 1) }, 'Back') : null,
-    g.next ? h('button', { class: 'next', onclick: () => go(S.stage + 1, true) }, 'Next', h('small', {}, `I'm at ${g.next.name}`)) : h('button', { class: 'next', onclick: () => { leave(); snow(160, true); wake(); const s = E.stats(S.plan); toast(`That's the day: ${s.lifts} lifts, ${Math.round(s.drop).toLocaleString()} m down`); } }, 'Finish the day')]);
+    g.next ? h('button', { class: 'next', onclick: () => go(S.stage + 1, true) }, 'Next', h('small', {}, `I'm at ${g.next.name}` + (liveOn(S.plan) && liftSt(g.next.li).t && liftSt(g.next.li).s ? ` (${liftSt(g.next.li).t.toLowerCase()})` : ''))) : h('button', { class: 'next', onclick: () => { leave(); snow(160, true); wake(); const s = E.stats(S.plan); toast(`That's the day: ${s.lifts} lifts, ${Math.round(s.drop).toLocaleString()} m down`); } }, 'Finish the day')]);
   showProg(); focusStage(); if (S.crew) beat();
 }
 
 /* ---------- lift ride animation ---------- */
 function rideFx(l) {
-  if (still || !l) return; $('#ride')?.remove(); const gon = D.lifts[l.li][1] === 'gondola';
-  const car = gon ? '<path d="M0-26V-8" stroke="#24313b" stroke-width="4"/><rect x="-30" y="-8" width="60" height="50" rx="14" fill="#e2461f"/><rect x="-23" y="0" width="46" height="21" rx="6" fill="#dff0fa"/><circle cx="-9" cy="13" r="7" fill="#24313b"/><circle cx="10" cy="13" r="7" fill="#1f66c1"/>' : '<path d="M0-26V26M-32 26h64M-32 26V2M32 26V2M-32 6h64" stroke="#24313b" stroke-width="4" fill="none" stroke-linecap="round"/><g><circle cx="-14" cy="-3" r="7" fill="#f3c9a5"/><path d="M-21-5a7 7 0 0114 0z" fill="#e2461f"/><rect x="-21" y="5" width="14" height="19" rx="5" fill="#1f66c1"/><path d="M-18 24v14M-10 24v14M-26 41h22" stroke="#24313b" stroke-width="4" stroke-linecap="round"/></g><g><circle cx="14" cy="-3" r="7" fill="#c68e63"/><path d="M7-5a7 7 0 0114 0z" fill="#24313b"/><rect x="7" y="5" width="14" height="19" rx="5" fill="#2f8f46"/><path d="M10 24v14M18 24v14M4 41h22" stroke="#24313b" stroke-width="4" stroke-linecap="round"/></g>';
-  const el = h('div', { id: 'ride', onclick: e => e.currentTarget.remove() }, svg(`<path d="M0 230L90 110l55 60 75-110 90 120 60-50 130 110v80H0z" fill="#b9cedb"/><g class="hills"><path d="M-60 270L60 200l110 50 120-70 130 70 140-50v110H-60z" fill="#eef4f7"/><path d="M20 262l9-24 9 24zM52 270l10-27 10 27zM330 256l10-28 10 28zM372 268l9-24 9 24zM210 262l9-26 9 26z" fill="#4d7a72"/></g><path d="M-20 252L520 22" stroke="#24313b" stroke-width="3"/><g class="car">${car}</g>`, '', '0 0 500 300'), h('b', {}, l.name), h('span', {}, `Bars down! ${l.min} minutes to the top.`)); app.append(el); setTimeout(() => el.classList.add('out'), 2300); setTimeout(() => el.remove(), 2750);
+  if (still || !l) return; $('#ride')?.remove(); const k = rideKind(l.li), c = S.view === 'ski' ? ctxSki() : { k, m: '' }, two = k === 'p2p';
+  const car = `<g transform="translate(${k === 'chair' ? '-94 -8' : two ? '-58 -30' : '-60 -10'}) scale(1.9)">${birdArt({ ...c, k }, false).replace(/^<path d="M0 12L64 5M0 21L64 14"[^>]*>/, '')}</g>`;
+  const el = h('div', { id: 'ride', onclick: e => e.currentTarget.remove() }, svg(`<path d="M0 230L90 110l55 60 75-110 90 120 60-50 130 110v80H0z" fill="#b9cedb"/><g class="hills"><path d="M-60 270L60 200l110 50 120-70 130 70 140-50v110H-60z" fill="#eef4f7"/><path d="M20 262l9-24 9 24zM52 270l10-27 10 27zM330 256l10-28 10 28zM372 268l9-24 9 24zM210 262l9-26 9 26z" fill="#4d7a72"/></g><path d="M-20 252L520 22" stroke="#24313b" stroke-width="3"/>${two ? '<path d="M-20 271L520 41" stroke="#24313b" stroke-width="3"/>' : ''}<g class="car">${car}</g>`, '', '0 0 500 300'), h('b', {}, l.name), h('span', {}, two ? `Hold on tight! ${l.min} minutes across.` : k === 'gondola' ? `Doors closing. ${l.min} minutes to the top.` : `Bar down! ${l.min} minutes to the top.`)); app.append(el); setTimeout(() => el.classList.add('out'), 2300); setTimeout(() => el.remove(), 2750);
 }
 
 /* ---------- simulator ---------- */
 const hm = m => { m = Math.round(m); return m < 60 ? m + ' min' : `${Math.floor(m / 60)} h ${m % 60} min`; };
 function startSim() {
+  conditions(S.plan);
   const tl = E.timeline(S.plan); S.sim = { tl, t: tl[0].t0, speed: S.sim?.speed || 20, on: true, a: tl[0].t0, b: tl[tl.length - 1].t1 }; S.view = 'sim'; const m = S.sim, sum = k => tl.filter(x => k.includes(x.kind)).reduce((a, x) => a + x.t1 - x.t0, 0);
   const leave = () => { S.sim = null; S.view = 'plan'; S.shared ? viewShared() : viewPlan(); flyTo(bounds(S.plan.edges)); };
   m.clock = h('div', { class: 'simclock' }); m.now = h('p', { class: 'now' }); m.left = h('p', { class: 'mut' }); m.bar = h('input', { type: 'range', min: m.a, max: m.b, step: 'any', 'aria-label': 'Time of day', oninput: e => { m.t = +e.target.value; paintSim(); camSim(true); wake(); } });
@@ -496,12 +601,13 @@ function viewCrew() {
 /* ---------- tutorial, on the real screens ---------- */
 function tour() {
   const keep = { tab: S.tab, max: S.max }, demo = () => { const p = preset(PRE[1]); p.code = ''; return p; }; let i = 0;
-  const calm = (p, v) => { S.plan = p; S.shared = false; S.hist = []; S.edit = null; S.max = 2; S.tab = 'lift'; S.demo = true; v(); };
+  const calm = (p, v) => { S.plan = p; S.shared = false; S.hist = []; S.edit = null; S.max = 2; S.tab = 'my'; S.demo = true; v(); };
   const cutTo = n => { const p = demo(); const st = E.stages(p); p.edges.length = st[n].lift.to; p.breaks = []; return p; };
   const T = [
     ['Welcome to Whiskeyjack', "I'll show you around in under a minute. Nothing here gets saved.", () => viewHome(), '.hello'],
-    ['Pick a lift', 'Choose where you start, then tap a lift. The list shows how to get to each one and how hard it is.', () => calm(cutTo(1), viewPlan), '.scroll .list'],
-    ['Find the easiest way', 'Set your level and leave this ticked. You get the gentlest runs, with a bar showing how much is green, blue or black.', () => calm(cutTo(1), viewPlan), '.chk'],
+    ['Build it in My Plan', 'At the top of a lift, tap a run. You’ll see the ones right there, and ones a turn away, like Green Acres via Jolly Green Giant.', () => calm(cutTo(1), viewPlan), '.scroll .list'],
+    ['Or jump to a lift', 'Pick your next lift and I’ll find the way. Badges show the wait and what’s closed.', () => calm(cutTo(1), viewPlan), '.scroll .chk'],
+    ['Too much choice?', 'Autoplan builds a whole day around your level, your finish time and what’s open.', () => calm(cutTo(1), () => { S.tab = 'auto'; viewPlan(); }), '.wide'],
     ['Change any lap', 'Tap Edit on a lap to swap runs, do it again or remove it. The rest of your day stays put.', () => calm(demo(), () => { viewPlan(); panel.querySelector('.edit')?.click(); }), '.day .chips'],
     ['Save it with a code', 'Get a 6-character code. Friends type it on the home screen and your plan opens.', () => calm(demo(), viewPlan), '#share'],
     ['Watch it first', 'The simulator plays your day at up to 20 times speed, so you know how long it takes.', () => calm(demo(), () => { startSim(); }), '.four'],
@@ -526,7 +632,7 @@ function ask2(e) { dlg.replaceChildren(h('h1', {}, "That plan link didn't open")
 size(); V.s = cover(); clamp();
 addEventListener('hashchange', fromLink);
 document.addEventListener('keydown', e => { if (S.view === 'ski' && !dlg.open && !/INPUT|BUTTON/.test(e.target.tagName)) { if (e.key === 'ArrowRight') $('.next')?.click(); } });
-api('/health').catch(() => {}); // wake the code server early
+getLive(); // also wakes the code server early
 const ss = store.get('sess', null);
 if (ss && ss.on && Date.now() - ss.t < 12 * 36e5 && ss.plan.edges.every(i => D.edges[i])) { S.plan = ss.plan; S.shared = ss.shared; startSki(true); }
 else if (!fromLink()) { viewHome(); if (!store.get('tour', 0) && !store.get('plans', []).length) tour(); }
