@@ -1,0 +1,190 @@
+// Route engine: turns the lift/run network into choices, legs and times.
+(function (root) {
+  const A = 0, B = 1, T = 2, N = 3, D = 4, LEN = 5, DROP = 6, G = 7, LI = 8, UP = 9;
+  const RUN = 0, WALK = 1, LIFT = 2;
+  const SPEED = { 1: 15, 2: 19, 3: 13, 4: 9 };           // average km/h, stops included
+  const PACE = { easy: 0.7, normal: 1, fast: 1.35 };
+  let data, out, names;
+
+  function init(d) {
+    data = d; names = d.names;
+    out = Array.from({ length: d.edges.reduce((m, e) => Math.max(m, e[A], e[B]), 0) + 1 }, () => []);
+    d.edges.forEach((e, i) => out[e[A]].push(i));
+  }
+  const edge = i => data.edges[i];
+
+  // Dijkstra on skiable/walkable edges. allow(e) returns a cost multiplier or 0.
+  function spread(from, allow, limit) {
+    const dist = new Map([[from, 0]]), via = new Map(), done = [], open = [[0, from]], seen = new Set();
+    while (open.length) {
+      let m = 0; for (let i = 1; i < open.length; i++) if (open[i][0] < open[m][0]) m = i;
+      const [d, n] = open.splice(m, 1)[0];
+      if (seen.has(n)) continue;
+      seen.add(n); done.push(n);
+      for (const i of out[n]) {
+        const e = edge(i), k = allow(e);
+        if (!k) continue;
+        const nd = d + e[LEN] * k;
+        if (nd > limit || nd >= (dist.has(e[B]) ? dist.get(e[B]) : Infinity)) continue;
+        dist.set(e[B], nd); via.set(e[B], i); open.push([nd, e[B]]);
+      }
+    }
+    return { dist, done, path(n) { const p = []; while (n !== from) { const i = via.get(n); p.unshift(i); n = edge(i)[A]; } return p; } };
+  }
+
+  function liftLabel(e) {
+    const l = data.lifts[e[LI]];
+    if (l[0].startsWith('PEAK 2')) return e[UP] ? 'PEAK 2 PEAK to Blackcomb' : 'PEAK 2 PEAK to Whistler';
+    return e[UP] ? l[0] : 'Download: ' + l[0];
+  }
+  const nodeOf = p => p.edges.length ? edge(p.edges[p.edges.length - 1])[B] : p.start;
+  function followOf(p) {
+    if (!p.edges.length) return 0;
+    const e = edge(p.edges[p.edges.length - 1]);
+    return e[T] === RUN ? e[N] : 0;
+  }
+
+  // Everything you can do next: lifts you can reach and runs you can turn onto.
+  function options(p, max) {
+    const node = nodeOf(p), follow = followOf(p);
+    const s = spread(node, e => {
+      if (e[T] === LIFT) return 0;
+      if (e[T] === WALK) return 2.5;
+      if (e[D] > max) return 0;
+      if (follow && e[N] === follow) return 1;
+      return e[N] === 0 ? 1.15 : 0;
+    }, 6000);
+    const runs = new Map(), lifts = new Map();
+    for (const n of s.done) for (const i of out[n]) {
+      const e = edge(i), d = s.dist.get(n);
+      if (e[T] === LIFT) {
+        const k = e[LI] + ':' + e[UP];
+        if (!lifts.has(k)) lifts.set(k, { type: 'lift', name: liftLabel(e), li: e[LI], up: e[UP], dist: d, path: s.path(n).concat(i) });
+      } else if (e[T] === RUN && e[N] && e[N] !== follow && e[D] <= max) {
+        const o = runs.get(e[N]);
+        if (!o) runs.set(e[N], { type: 'run', name: names[e[N]], d: e[D], dist: d, path: s.path(n).concat(i) });
+      }
+    }
+    // Skip runs that only touch something else and lead nowhere at this ability level
+    const good = [...runs.values()].filter(o => leadsToLift(edge(o.path[o.path.length - 1])[B], max));
+    return { lifts: [...lifts.values()], runs: good };
+  }
+
+  const cache = {};
+  function leadsToLift(n, max) {
+    if (!cache[max]) {
+      const rev = out.map(() => []), ok = new Set(), q = [];
+      data.edges.forEach(e => { if (e[T] === LIFT) { if (!ok.has(e[A])) { ok.add(e[A]); q.push(e[A]); } } else if (e[D] <= max) rev[e[B]].push(e[A]); });
+      while (q.length) for (const m of rev[q.pop()]) if (!ok.has(m)) { ok.add(m); q.push(m); }
+      cache[max] = ok;
+    }
+    return cache[max].has(n);
+  }
+
+  // Best ski route from here to every other lift. Changing runs costs a little, so
+  // directions stay simple. State = node + the run you are on.
+  function routes(p, max) {
+    const NN = names.length, s0 = nodeOf(p) * NN, best = new Map([[s0, 0]]), via = new Map(), heap = [[0, s0]], res = new Map(), seen = new Set();
+    const up = i => { while (i) { const j = (i - 1) >> 1; if (heap[j][0] <= heap[i][0]) break; [heap[i], heap[j]] = [heap[j], heap[i]]; i = j; } };
+    const pop = () => { const t = heap[0], l = heap.pop(); if (heap.length) { heap[0] = l; let i = 0; for (;;) { let c = 2 * i + 1; if (c >= heap.length) break; if (c + 1 < heap.length && heap[c + 1][0] < heap[c][0]) c++; if (heap[i][0] <= heap[c][0]) break; [heap[i], heap[c]] = [heap[c], heap[i]]; i = c; } } return t; };
+    while (heap.length) {
+      const [d, st] = pop(); if (seen.has(st)) continue; seen.add(st);
+      const n = Math.floor(st / NN), on = st % NN;
+      for (const i of out[n]) {
+        const e = edge(i);
+        if (e[T] === LIFT) {
+          const k = e[LI] + ':' + e[UP];
+          if (!res.has(k)) { const path = [i]; let x = st; while (via.has(x)) { const v = via.get(x); path.unshift(v[0]); x = v[1]; } res.set(k, { type: 'lift', name: liftLabel(e), li: e[LI], up: e[UP], dist: d, path }); }
+          continue;
+        }
+        if (e[D] > max) continue;
+        const nm = e[T] === RUN && e[N] ? e[N] : on;
+        const nd = d + e[LEN] * (e[T] === WALK ? 3 : e[D] >= 3 ? 1.3 : e[N] ? 1 : 1.2) + (nm !== on ? 220 : 0), ns = e[B] * NN + nm;
+        if (nd >= (best.get(ns) ?? Infinity)) continue;
+        best.set(ns, nd); via.set(ns, [i, st]); heap.push([nd, ns]); up(heap.length - 1);
+      }
+    }
+    return [...res.values()];
+  }
+
+  // Group the edge list into human steps: a lift, a run, or a connector.
+  function steps(p) {
+    const st = [];
+    p.edges.forEach((i, k) => {
+      const e = edge(i); let c = st[st.length - 1];
+      const brk = p.breaks && p.breaks.find(b => b.at === k);
+      if (brk) { st.push({ kind: 'break', brk, from: k, to: k, edges: [] }); c = null; }
+      if (e[T] === LIFT) { st.push({ kind: 'lift', name: liftLabel(e), li: e[LI], up: e[UP], min: data.lifts[e[LI]][2], from: k, to: k + 1, edges: [i], len: e[LEN], drop: 0, d: 0 }); return; }
+      const nm = e[T] === RUN ? e[N] : 0;
+      if (c && c.kind === 'run' && (c.nm === nm || nm === 0 || c.nm === 0)) { if (!c.nm && nm) { c.nm = nm; c.name = names[nm]; c.d = 0; } }
+      else { c = { kind: 'run', nm, name: names[nm], from: k, edges: [], len: 0, drop: 0, d: 0 }; st.push(c); }
+      c.edges.push(i); c.to = k + 1; c.len += e[LEN]; c.drop += Math.max(0, e[DROP]);
+      if (e[T] === RUN && (nm || !c.nm)) c.d = Math.max(c.d, e[D]);
+      if (e[T] === RUN) { c.ski = true; c.hours = (c.hours || 0) + e[LEN] / 1000 / SPEED[e[D]]; } else c.hours = (c.hours || 0) + e[LEN] / 1000 / 4;
+    });
+    const end = p.breaks && p.breaks.find(b => b.at === p.edges.length);
+    // Fold blips (a few metres of another run) into their neighbour
+    for (let i = st.length - 1; i >= 0; i--) {
+      const c = st[i]; if (c.kind !== 'run' || c.len >= 70) continue;
+      const q = [st[i - 1], st[i + 1]].filter(x => x && x.kind === 'run')[0]; if (!q) continue;
+      if (q === st[i - 1]) { q.edges.push(...c.edges); q.to = c.to; } else { q.edges.unshift(...c.edges); q.from = c.from; }
+      q.len += c.len; q.drop += c.drop; q.hours += c.hours; q.ski = q.ski || c.ski; st.splice(i, 1);
+    }
+    for (let i = st.length - 1; i > 0; i--) { const a = st[i - 1], c = st[i];
+      if (a.kind === 'run' && c.kind === 'run' && a.nm === c.nm) { a.edges.push(...c.edges); a.to = c.to; a.len += c.len; a.drop += c.drop; a.hours += c.hours; a.d = Math.max(a.d, c.d); st.splice(i, 1); } }
+    if (end) st.push({ kind: 'break', brk: end, from: p.edges.length, to: p.edges.length, edges: [] });
+    return st;
+  }
+
+  // Stages: each one starts with a lift and ends when you reach the next lift.
+  function stages(p) {
+    const r = [];
+    for (const s of steps(p)) {
+      if (s.kind === 'lift' || !r.length) r.push({ lift: s.kind === 'lift' ? s : null, items: s.kind === 'lift' ? [] : [s] });
+      else r[r.length - 1].items.push(s);
+    }
+    let t = toMin(p.time || '09:00');
+    for (const g of r) {
+      g.t0 = t;
+      if (g.lift) t += g.lift.min + (p.wait ?? 5);
+      for (const i of g.items) { i.t0 = t; t += i.kind === 'break' ? i.brk.min : i.hours * 60 / PACE[p.pace || 'normal']; }
+      g.t1 = t;
+    }
+    r.forEach((g, i) => { g.next = r[i + 1] ? r[i + 1].lift : null; });
+    return r;
+  }
+  function stats(p) {
+    const st = steps(p), g = stages(p);
+    return { lifts: st.filter(s => s.kind === 'lift').length, runs: st.filter(s => s.kind === 'run' && s.nm).length,
+      drop: st.reduce((a, s) => a + (s.kind === 'run' ? s.drop : 0), 0), km: st.reduce((a, s) => a + (s.kind === 'run' ? s.len : 0), 0) / 1000,
+      end: g.length ? g[g.length - 1].t1 : toMin(p.time || '09:00') };
+  }
+  const toMin = s => { const [h, m] = s.split(':').map(Number); return h * 60 + m; };
+  const clock = m => { m = Math.round(m); const h = Math.floor(m / 60) % 24; return ((h + 11) % 12 + 1) + ':' + String(m % 60).padStart(2, '0') + (h < 12 ? ' am' : ' pm'); };
+
+  // A published plan lives in its link: one character per junction taken.
+  function encode(p) {
+    let n = p.start, s = '';
+    for (const i of p.edges) { s += out[n].indexOf(i).toString(36); n = edge(i)[B]; }
+    const meta = [p.title || '', p.by || '', p.date || '', p.time || '09:00', p.pace || 'normal', p.wait ?? 5, (p.breaks || []).map(b => [b.at, b.min, b.name]), p.note || ''];
+    const bytes = new TextEncoder().encode(JSON.stringify(meta));
+    let bin = ''; bytes.forEach(b => bin += String.fromCharCode(b));
+    return [data.v, p.start.toString(36), s || '-', btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')].join('.');
+  }
+  function decode(str) {
+    const [v, a, s, m] = str.split('.');
+    if (+v !== data.v) throw new Error('This plan was made with a different version of the map.');
+    const p = { start: parseInt(a, 36), edges: [] }; let n = p.start;
+    if (!out[n]) throw new Error('This link is incomplete.');
+    if (s !== '-') for (const c of s) { const i = out[n][parseInt(c, 36)]; if (i === undefined) throw new Error('This link is incomplete.'); p.edges.push(i); n = edge(i)[B]; }
+    const bin = atob(m.replace(/-/g, '+').replace(/_/g, '/'));
+    const j = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))));
+    const str2 = (x, k) => String(x ?? '').slice(0, k);
+    p.title = str2(j[0], 60); p.by = str2(j[1], 40); p.date = /^\d{4}-\d\d-\d\d$/.test(j[2]) ? j[2] : ''; p.time = /^\d\d:\d\d$/.test(j[3]) ? j[3] : '09:00';
+    p.pace = PACE[j[4]] ? j[4] : 'normal'; p.wait = Math.min(60, Math.max(0, +j[5] || 0));
+    p.breaks = (Array.isArray(j[6]) ? j[6] : []).map(b => ({ at: +b[0] || 0, min: Math.min(240, Math.max(0, +b[1] || 0)), name: str2(b[2], 60) })); p.note = str2(j[7], 300);
+    return p;
+  }
+
+  root.Engine = { init, options, routes, steps, stages, stats, encode, decode, clock, toMin, edge, nodeOf, followOf, RUN, WALK, LIFT, A, B, T, N, D, LEN, DROP, G, LI, UP };
+})(typeof window === 'undefined' ? globalThis : window);

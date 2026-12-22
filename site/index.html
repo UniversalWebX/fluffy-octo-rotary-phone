@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Whiskeyjack: plan your Whistler Blackcomb ski day</title>
+<meta name="description" content="Pick lifts and runs on Whistler Blackcomb, publish the plan, and follow it lift by lift.">
+<meta name="theme-color" content="#24313b">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preload" href="overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="app">
+  <div id="mapwrap"><canvas id="map" aria-label="Map of Whistler Blackcomb. Drag to move, scroll or pinch to zoom."></canvas>
+    <div id="mapbtns"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="fit" aria-label="Show whole map"><svg viewBox="0 0 20 20" width="18"><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" fill="none" stroke="currentColor" stroke-width="2"/></svg></button><button id="gps" aria-label="Show where I am"><svg viewBox="0 0 20 20" width="18"><circle cx="10" cy="10" r="3" fill="currentColor"/><path d="M10 1v4M10 15v4M1 10h4M15 10h4" stroke="currentColor" stroke-width="2"/></svg></button></div>
+    <div id="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. Not an official resort map.</div>
+  </div>
+  <section id="panel" aria-live="polite"></section>
+</main>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status"></div>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
