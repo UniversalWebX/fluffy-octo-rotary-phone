@@ -1,0 +1,14 @@
+# Wakes the Whiskeyjack code server each ski-season morning. It keeps itself awake after that until 10 pm.
+name: Wake Whiskeyjack
+on:
+  schedule: # UTC. 6:37 and 7:07 am in BC, November to May. Two tries, since GitHub can run these late.
+    - cron: "37 13 * 1-5,11,12 *"
+    - cron: "7 14 * 1-5,11,12 *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: curl -fsS --max-time 90 --retry 3 --retry-delay 10 --retry-all-errors https://whiskeyjack-api-f9d2.onrender.com/health
