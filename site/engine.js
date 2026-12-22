@@ -83,7 +83,8 @@
 
   // Best ski route from here to every other lift. Changing runs costs a little, so
   // directions stay simple. State = node + the run you are on.
-  function routes(p, max) {
+  function routes(p, max, easy) {
+    const W = easy ? { 0: 1, 1: 1, 2: 5, 3: 40, 4: 300 } : { 0: 1, 1: 1, 2: 1, 3: 1.3, 4: 1.3 };
     const NN = names.length, s0 = nodeOf(p) * NN, best = new Map([[s0, 0]]), via = new Map(), heap = [[0, s0]], res = new Map(), seen = new Set();
     const up = i => { while (i) { const j = (i - 1) >> 1; if (heap[j][0] <= heap[i][0]) break; [heap[i], heap[j]] = [heap[j], heap[i]]; i = j; } };
     const pop = () => { const t = heap[0], l = heap.pop(); if (heap.length) { heap[0] = l; let i = 0; for (;;) { let c = 2 * i + 1; if (c >= heap.length) break; if (c + 1 < heap.length && heap[c + 1][0] < heap[c][0]) c++; if (heap[i][0] <= heap[c][0]) break; [heap[i], heap[c]] = [heap[c], heap[i]]; i = c; } } return t; };
@@ -99,7 +100,7 @@
         }
         if (e[D] > max) continue;
         const nm = e[T] === RUN && e[N] ? e[N] : on;
-        const nd = d + e[LEN] * (e[T] === WALK ? 3 : e[D] >= 3 ? 1.3 : e[N] ? 1 : 1.2) + (nm !== on ? 220 : 0), ns = e[B] * NN + nm;
+        const nd = d + e[LEN] * (e[T] === WALK ? 3 : W[e[D]] * (e[N] ? 1 : 1.2)) + (nm !== on ? 220 : 0), ns = e[B] * NN + nm;
         if (nd >= (best.get(ns) ?? Infinity)) continue;
         best.set(ns, nd); via.set(ns, [i, st]); heap.push([nd, ns]); up(heap.length - 1);
       }
@@ -186,5 +187,44 @@
     return p;
   }
 
-  root.Engine = { init, options, routes, steps, stages, stats, encode, decode, clock, toMin, edge, nodeOf, followOf, RUN, WALK, LIFT, A, B, T, N, D, LEN, DROP, G, LI, UP };
+  // Facts about the skiing part of a route: length, hardest level, share of each level, run names
+  function info(path) {
+    const q = steps({ edges: path.filter(i => edge(i)[T] !== LIFT) }).filter(s => s.kind === 'run');
+    const by = { 1: 0, 2: 0, 3: 0, 4: 0 }; let len = 0, drop = 0, hours = 0, hard = 0;
+    for (const i of path) { const e = edge(i); if (e[T] === LIFT) continue; len += e[LEN]; drop += Math.max(0, e[DROP]); if (e[T] === RUN) { by[e[D]] += e[LEN]; hours += e[LEN] / 1000 / SPEED[e[D]]; if (e[LEN] > 25) hard = Math.max(hard, e[D]); } }
+    return { len, drop, by, hard, min: hours * 60, names: q.map(s => s.name).filter(Boolean) };
+  }
+  // Replace edges [a,b) and keep breaks attached to the right place
+  function splice(p, a, b, mid) {
+    const d = mid.length - (b - a); p.edges.splice(a, b - a, ...mid);
+    p.breaks = (p.breaks || []).map(k => ({ ...k, at: k.at <= a ? k.at : k.at >= b ? k.at + d : a + mid.length })); return p;
+  }
+  // Path from the end of `prefix` to the start of lift edge `target` (not including it)
+  function connect(start, prefix, target, max, easy) {
+    const e = edge(target), p = { start, edges: prefix };
+    if (nodeOf(p) === e[A]) return [];
+    for (let m = max; m <= 4; m++) { const o = routes(p, m, easy).find(x => x.li === e[LI] && x.up === e[UP]); if (o) return o.path.slice(0, -1); }
+    return null;
+  }
+  // Everything that happens in a day, in minutes, with where you are on the map
+  function timeline(p) {
+    const out = [], P = PACE[p.pace || 'normal'];
+    let t = toMin(p.time || '09:00');
+    stages(p).forEach((g, si) => {
+      const add = (kind, min, es, o) => { if (min <= 0) return; const pts = es.flatMap(i => { const q = edge(i)[G], r = []; for (let k = 0; k < q.length; k += 2) r.push([q[k], q[k + 1]]); return r; }); let c = 0; const cum = pts.map((q, i) => c += i ? Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) : 0); out.push({ kind, t0: t, t1: t += min, pts, cum, stage: si, ...o }); };
+      if (g.lift) { const e = edge(g.lift.edges[0]); add('wait', p.wait ?? 5, [], { name: 'In line for ' + g.lift.name, at: e[G].slice(0, 2) }); add('lift', g.lift.min, g.lift.edges, { name: g.lift.name, li: g.lift.li }); }
+      for (const i of g.items) i.kind === 'break' ? add('break', i.brk.min, [], { name: i.brk.name, at: null }) : add('run', i.hours * 60 / P, i.edges, { name: i.name || 'Crossing over', d: i.nm ? i.d : 0 });
+    });
+    let last = null; for (const x of out) { if (x.pts.length) last = x.pts[x.pts.length - 1]; else if (!x.at) x.at = last || [0, 0]; }
+    return out;
+  }
+  function posAt(tl, t) {
+    const x = tl.find(k => t < k.t1) || tl[tl.length - 1]; if (!x) return null;
+    if (!x.pts.length) return { seg: x, x: x.at[0], y: x.at[1], a: 0 };
+    const L = x.cum[x.cum.length - 1] * Math.min(1, Math.max(0, (t - x.t0) / (x.t1 - x.t0))); let i = 1; while (i < x.pts.length - 1 && x.cum[i] < L) i++;
+    const a = x.pts[i - 1], b = x.pts[i] || a, u = x.cum[i] > x.cum[i - 1] ? (L - x.cum[i - 1]) / (x.cum[i] - x.cum[i - 1]) : 0;
+    return { seg: x, x: a[0] + (b[0] - a[0]) * u, y: a[1] + (b[1] - a[1]) * u, a: Math.atan2(b[1] - a[1], b[0] - a[0]) };
+  }
+
+  root.Engine = { info, splice, connect, timeline, posAt, liftLabel,  init, options, routes, steps, stages, stats, encode, decode, clock, toMin, edge, nodeOf, followOf, RUN, WALK, LIFT, A, B, T, N, D, LEN, DROP, G, LI, UP };
 })(typeof window === 'undefined' ? globalThis : window);

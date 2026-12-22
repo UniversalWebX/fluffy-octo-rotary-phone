@@ -17,6 +17,7 @@ class Memory:
     def __init__(s): s.d = {}
     def get(s, c): return s.d.get(c)
     def put(s, c, k, v): s.d[c] = (k, v)
+    def drop(s, c): s.d.pop(c, None)
 
 class Postgres:
     def __init__(s, url):
@@ -29,12 +30,14 @@ class Postgres:
     def put(s, code, k, v):
         with s.p.connection() as c:
             c.execute("insert into plans(code,key,data) values(%s,%s,%s) on conflict(code) do update set data=excluded.data,updated=now()", (code, k, v))
+    def drop(s, code):
+        with s.p.connection() as c: c.execute("delete from plans where code=%s", (code,))
 
 class GitHub:
     """Set GITHUB_TOKEN and DATA_REPO (owner/name) to keep plans in a repo for good."""
     def __init__(s, token, repo): s.t, s.r, s.lock = token, repo, threading.Lock()
-    def call(s, code, body=None):
-        q = urllib.request.Request(f"https://api.github.com/repos/{s.r}/contents/plans/{code}.json", method="PUT" if body else "GET",
+    def call(s, code, body=None, method=None):
+        q = urllib.request.Request(f"https://api.github.com/repos/{s.r}/contents/plans/{code}.json", method=method or ("PUT" if body else "GET"),
             data=json.dumps(body).encode() if body else None, headers={"Authorization": "Bearer " + s.t, "Accept": "application/vnd.github+json", "User-Agent": "whiskeyjack"})
         try: return json.load(urllib.request.urlopen(q, timeout=10))
         except urllib.error.HTTPError as e:
@@ -49,6 +52,10 @@ class GitHub:
             old = s.call(code); b = {"message": "Save plan " + code, "content": base64.b64encode(json.dumps({"key": k, "data": v}).encode()).decode()}
             if old: b["sha"] = old["sha"]
             s.call(code, b)
+    def drop(s, code):
+        with s.lock:
+            old = s.call(code)
+            if old: s.call(code, {"message": "Delete plan " + code, "sha": old["sha"]}, "DELETE")
 
 main = Postgres(os.environ["DATABASE_URL"]) if os.environ.get("DATABASE_URL") else Memory()
 mirror = GitHub(os.environ["GITHUB_TOKEN"], os.environ["DATA_REPO"]) if os.environ.get("GITHUB_TOKEN") and os.environ.get("DATA_REPO") else None
@@ -65,6 +72,10 @@ def load(code):
 def store(code, k, v):
     main.put(code, k, v)
     if mirror: threading.Thread(target=quiet, args=(mirror.put, code, k, v), daemon=True).start()
+
+def drop(code):
+    if mirror: mirror.drop(code)   # first, so a deleted plan can't come back from the mirror
+    main.drop(code)
 
 # ---------- basics ----------
 hits = collections.defaultdict(collections.deque)
@@ -85,7 +96,7 @@ def cors(r):
     o = request.headers.get("Origin")
     if o in ORIGINS:
         r.headers["Access-Control-Allow-Origin"] = o; r.headers["Vary"] = "Origin"
-        r.headers["Access-Control-Allow-Headers"] = "Content-Type"; r.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,OPTIONS"; r.headers["Access-Control-Max-Age"] = "86400"
+        r.headers["Access-Control-Allow-Headers"] = "Content-Type"; r.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,DELETE,OPTIONS"; r.headers["Access-Control-Max-Age"] = "86400"
     r.headers["Cache-Control"] = "no-store"; return r
 
 @app.get("/health")
@@ -101,13 +112,19 @@ def new_plan():
         if not load(code): break
     key = secrets.token_urlsafe(18); store(code, h(key), d); return jsonify(code=code, key=key)
 
-@app.route("/plans/<code>", methods=["GET", "PUT"])
+@app.route("/plans/<code>", methods=["GET", "PUT", "DELETE"])
 def plan(code):
     if not PLAN.match(code): return err("That code doesn't look right.", 404)
     if not limit("plan", 150, 60): return err("Slow down a moment, then try again.", 429)
     r = load(code)
     if request.method == "GET": return jsonify(data=r[1]) if r else err("No plan has that code.", 404)
     b = body(); d, k = b.get("data"), b.get("key")
+    if request.method == "DELETE":
+        if not r: return err("No plan has that code.", 404)
+        if not isinstance(k, str) or not hmac.compare_digest(r[0], h(k)): return err("Only the person who made this plan can delete it.", 403)
+        try: drop(code)
+        except Exception: return err("Couldn't delete that just now. Try again.", 502)
+        return jsonify(ok=True)
     if not isinstance(d, str) or len(d) > 9000 or not DATA.match(d) or not isinstance(k, str) or len(k) < 20: return err("That plan can't be saved.", 400)
     if r and not hmac.compare_digest(r[0], h(k)): return err("Only the person who made this plan can change it.", 403)
     store(code, h(k), d); return jsonify(ok=True)
